@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Director</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/takes.css">
+</head>
+<body class="takes-page">
+<header class="topbar">
+  <div class="brand"><span class="brand-mark"></span><span>Director</span>
+    <label class="sel project-sel" title="The project you are working on">Project <select id="project"></select></label></div>
+  <div class="top-actions">
+    <button id="comfy-pill" class="pill pill-link" hidden></button>
+    <button id="flow-pill" class="pill pill-link" hidden></button>
+    <button id="btn-new" class="btn btn-gen" hidden>New setup</button>
+    <button id="queue-pill" class="pill pill-btn" hidden></button>
+    <span id="scan-status" class="pill">Scanning…</span>
+    <label class="sel" title="Which assistant writes prompts, challenges the story, checks takes and translates">Assistant
+      <select id="assistant"></select></label>
+    <label class="sel" title="The language you work in. Switching translates the whole app and every project with the assistant.">Language
+      <select id="language" data-raw></select></label>
+    <button id="language-more" class="pill pill-link" hidden title="Texts added to Director since the last translation. Click to translate everything again."></button>
+    <label class="sel takes-tool">Show
+      <select id="filter">
+        <option value="pending">To review</option>
+        <option value="maybe">Maybe</option>
+        <option value="approved">Approved</option>
+        <option value="rejected">Rejected</option>
+        <option value="all">All takes</option>
+        <option value="hidden">Hidden</option>
+      </select></label>
+    <label class="sel takes-tool">Sort
+      <select id="sort">
+        <option value="auto">Fewest issues first</option>
+        <option value="new">Newest first</option>
+        <option value="face">Best face match first</option>
+      </select></label>
+    <button id="btn-compare" class="btn btn-ghost takes-tool" disabled>Compare (0)</button>
+    <button id="btn-scan" class="btn btn-ghost" title="Look for new videos now">Scan now</button>
+  </div>
+</header>
+
+<div class="takes-layout">
+  <nav id="shots" class="shot-list"></nav>
+  <main id="main" class="takes-main">
+    <div id="empty" class="empty-board" hidden>
+      <h2>No takes yet</h2>
+      <p>Every video ComfyUI saves appears here by itself, whichever workflow made it.</p>
+    </div>
+  </main>
+</div>
+
+<!-- review -->
+<div id="review" class="review" hidden>
+  <section class="review-stage">
+    <div class="player"><video id="player" controls loop playsinline></video></div>
+    <div class="player-bar">
+      <button class="btn btn-sm" id="step-back" title="Previous frame ( , )">◀ frame</button>
+      <button class="btn btn-sm" id="step-fwd" title="Next frame ( . )">frame ▶</button>
+      <span id="frame-readout" class="readout"></span>
+      <span class="grow"></span>
+      <label class="sel">Speed <select id="speed"><option>0.25</option><option>0.5</option><option selected>1</option></select></label>
+    </div>
+    <div class="sheet-tabs" id="sheet-tabs"></div>
+    <div class="sheet" id="sheet"></div>
+  </section>
+  <aside class="review-side">
+    <div class="review-head">
+      <div>
+        <div class="review-title" id="r-title"></div>
+        <div class="review-meta" id="r-meta"></div>
+      </div>
+      <button class="x" id="r-close" title="Close (Esc)">×</button>
+    </div>
+    <div class="decide">
+      <button class="btn btn-approve" data-decision="approved" title="A">Approve</button>
+      <button class="btn" data-decision="maybe" title="M">Maybe</button>
+      <button class="btn btn-archive" data-decision="rejected" title="R">Reject</button>
+      <button class="btn btn-ghost btn-sm" data-decision="pending">Clear</button>
+    </div>
+    <div id="r-state" class="r-state"></div>
+    <div id="r-reasons" class="reasons" hidden></div>
+    <textarea id="r-note" rows="2" placeholder="Note (optional)"></textarea>
+    <button class="btn btn-ghost btn-sm" id="r-more" title="Queue new seeds of this take's workflow, with the same or a changed prompt and images">More takes like this…</button>
+    <h4>Automatic checks</h4>
+    <ul id="r-checks" class="checks"></ul>
+    <p id="r-covers" class="hint"></p>
+    <h4>Prompt check</h4>
+    <button class="btn btn-sm" id="r-fit">Check against prompt</button>
+    <div id="r-fit-state" class="hint"></div>
+    <ul id="r-fit-list" class="checks"></ul>
+    <h4>Faces</h4>
+    <div id="r-faces" class="hint"></div>
+    <h4>Inputs</h4>
+    <div id="r-inputs" class="inputs-row"></div>
+    <details open><summary>Prompt</summary><div id="r-prompt" class="prompt"></div></details>
+    <details><summary>Settings</summary><div id="r-settings" class="prompt"></div></details>
+    <div class="review-nav">
+      <button class="btn btn-ghost" id="r-prev" title="←">‹ Previous</button>
+      <span id="r-pos" class="hint"></span>
+      <button class="btn btn-ghost" id="r-next" title="→">Next ›</button>
+    </div>
+  </aside>
+</div>
+
+<!-- compare -->
+<div id="compare" class="compare" hidden>
+  <div class="compare-head">
+    <strong>Compare takes</strong>
+    <button class="btn btn-sm" id="c-play">Play / pause both</button>
+    <button class="btn btn-sm" id="c-restart">Restart both</button>
+    <span class="grow"></span>
+    <button class="x" id="c-close" title="Close (Esc)">×</button>
+  </div>
+  <div class="compare-grid" id="c-grid"></div>
+</div>
+
+<!-- plan shot -->
+<div id="plan" class="plan" hidden>
+  <header class="plan-head">
+    <div><span class="big-num" id="plan-num"></span></div>
+    <div class="plan-title"><h2 id="plan-name"></h2><div class="hint" id="plan-sub"></div></div>
+    <span class="grow"></span>
+    <span id="plan-saved" class="hint"></span>
+    <a id="plan-file" class="btn btn-ghost btn-sm" target="_blank" hidden>Open plan file</a>
+    <button class="btn" id="plan-close">Close · Esc</button>
+  </header>
+  <div class="plan-body">
+    <nav id="plan-nav" class="plan-nav"></nav>
+    <section id="plan-page" class="plan-page"></section>
+  </div>
+</div>
+
+<!-- generate -->
+<dialog id="gen" class="dlg gen-dialog">
+  <div class="dlg-head"><h3 id="gen-title">Generate takes</h3><button type="button" class="x" id="gen-close" aria-label="Close">×</button></div>
+  <div class="gen-row">
+    <label class="fld"><span>Shot</span><select id="gen-shot"></select></label>
+    <label class="fld"><span>Model and workflow</span><select id="gen-base"></select></label>
+  </div>
+  <div class="hint" id="gen-from"></div>
+  <h4>Images</h4>
+  <div id="gen-images" class="gen-images"></div>
+  <div class="hint" id="gen-suggest"></div>
+  <h4>Prompt <span class="hint" id="gen-prompt-for"></span></h4>
+  <textarea id="gen-prompt" rows="10" placeholder="Describe the shot for this model"></textarea>
+  <div class="hint" id="gen-prompt-hint"></div>
+  <div class="assist">
+    <input id="gen-instruction" placeholder="Optional: what should happen in the shot, or what to change in the prompt">
+    <button type="button" class="btn" id="gen-assist">Write prompt</button>
+  </div>
+  <div id="gen-suggestion" class="suggestion" hidden>
+    <div class="hint" id="gen-sug-head"></div>
+    <div class="prompt" id="gen-sug-text"></div>
+    <ul id="gen-sug-notes" class="hint"></ul>
+    <div class="row"><button type="button" class="btn btn-gen" id="gen-sug-use">Use this prompt</button>
+      <button type="button" class="btn btn-ghost" id="gen-sug-drop">Discard</button></div>
+  </div>
+  <div class="gen-row three">
+    <label class="fld"><span>Duration (seconds)</span><input id="gen-duration" type="number" min="1" max="30" step="0.125"></label>
+    <label class="fld"><span>Number of takes</span><input id="gen-count" type="number" min="1" max="30" step="1" value="8"></label>
+    <div class="fld"><span>&nbsp;</span><button type="button" class="btn btn-ghost" id="gen-example">Use the base take's prompt</button></div>
+  </div>
+  <div id="gen-blocked" class="blocked" hidden></div>
+  <div class="dlg-foot">
+    <span class="hint" id="gen-note">Each take gets a new random seed and appears on this page when it finishes.</span>
+    <span class="grow"></span>
+    <button type="button" class="btn" id="gen-save" title="Keep this workflow, prompt and images for the shot without generating now. Shots with a saved setup can be queued together from the Sequence page.">Save setup</button>
+    <button type="button" class="btn btn-gen" id="gen-go">Queue takes</button>
+  </div>
+</dialog>
+
+<dialog id="picker" class="dlg picker-dialog">
+  <div class="dlg-head"><h3>Choose an image</h3><button type="button" class="x" id="picker-close" aria-label="Close">×</button></div>
+  <div class="picker-bar">
+    <div id="picker-sources" class="sheet-tabs"></div>
+    <span class="grow"></span>
+    <label class="btn btn-ghost">Upload a file<input id="picker-file" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
+  </div>
+  <div id="picker-grid" class="picker-grid"></div>
+</dialog>
+
+<dialog id="queue" class="dlg">
+  <div class="dlg-head"><h3>Generation queue</h3><button type="button" class="x" id="queue-close" aria-label="Close">×</button></div>
+  <div id="queue-client" class="hint"></div>
+  <ul id="queue-list" class="queue-list"></ul>
+  <div class="dlg-foot"><span class="grow"></span><button type="button" class="btn btn-archive" id="queue-cancel">Cancel all waiting and running</button></div>
+</dialog>
+
+<div id="toasts" class="toasts"></div>
+<script src="/static/i18n.js"></script>
+<script src="/static/takes.js"></script>
+<script src="/static/generate.js"></script>
+<script src="/static/assist.js"></script>
+<script src="/static/plan.js"></script>
+<script src="/static/studio.js"></script>
+<script src="/static/setup.js"></script>
+<script src="/static/story.js"></script>
+</body>
+</html>

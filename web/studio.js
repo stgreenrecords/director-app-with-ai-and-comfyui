@@ -1,0 +1,726 @@
+/* The Director shell: Sequence, Library, Queue and Unsorted in the rail, and a four-step workspace for each shot
+   (Plan, Assets, Takes, Final). Replaces render() from takes.js; reuses its helpers and the take views. */
+"use strict";
+
+// Setup state lives here because render() below needs it before setup.js has loaded.
+const setup = { health: null, data: null, print: "", busy: false };
+function healthProblems(health) {
+  if (!health) return 0;
+  return (health.comfy.state !== "ready" ? 1 : 0) + health.workflows.filter(flow => flow.status === "error").length;
+}
+const studio = { board: null, assets: null, assetsPrint: "", timer: null, openPrompt: new Set(), busyNeed: "" };
+state.view = localStorage.getItem("studio.view") || "sequence";
+state.step = localStorage.getItem("studio.step") || "plan";
+const STEPS = [["plan", "Plan"], ["assets", "Assets"], ["takes", "Takes"], ["final", "Final"]];
+
+function go(view, key, step) {
+  if (plan.shot) flushPlan();
+  if (state.view === "story" && typeof flushStory === "function") flushStory();
+  state.view = view;
+  if (key !== undefined) state.shot = key;
+  if (step) state.step = step;
+  localStorage.setItem("studio.view", view);
+  localStorage.setItem("studio.step", state.step);
+  if (state.shot) localStorage.setItem("takes.shot", state.shot);
+  render();
+}
+function goStep(step) { go("shot", state.shot, step); }
+
+function parkPlan() {
+  const node = $("#plan");
+  if (node.parentElement !== document.body) { node.hidden = true; node.classList.remove("inline"); document.body.append(node); plan.shot = null; }
+}
+
+function render() {
+  if (!state.data) return;
+  renderStatus();
+  const views = state.data.shots;
+  const shots = views.filter(view => view.kind === "shot");
+  const sources = views.filter(view => view.kind === "source" && (state.filter === "hidden" ? view.hidden : Object.values(view.counts).some(Boolean)));
+  if (state.view === "shot" && !shots.find(view => view.key === state.shot)) state.view = "sequence";
+  if (state.view === "unsorted" && !sources.find(view => view.key === state.shot)) state.shot = sources[0]?.key || null;
+  $("#empty").hidden = true;
+
+  const nav = $("#shots");
+  nav.replaceChildren();
+  const unsortedCount = sources.reduce((sum, view) => sum + Object.values(view.counts).reduce((a, b) => a + b, 0), 0);
+  const active = (queueJobs || []).filter(job => ACTIVE.includes(job.status)).length;
+  [["story", "Story", ""], ["sequence", "Sequence", ""], ["library", "Library", ""], ["queue", "Queue", active ? String(active) : ""], ["unsorted", "Unsorted", unsortedCount ? String(unsortedCount) : ""], ["setup", "Setup", healthProblems(setup.health) ? "!" : ""]]
+    .forEach(([id, label, badge]) => {
+      const button = el("button", "rail-item" + (state.view === id ? " sel" : ""));
+      button.append(el("span", "", label));
+      if (badge) button.append(el("span", "count" + (badge === "!" ? " alert" : ""), badge));
+      button.onclick = () => go(id, id === "unsorted" ? sources[0]?.key : undefined);
+      nav.append(button);
+    });
+  const head = el("div", "side-head");
+  head.append(el("span", "", "Shots"));
+  const add = el("button", "btn btn-sm btn-ghost", "+ Shot");
+  add.onclick = () => openStoryToAddShot();
+  add.title = "Shots come from the story's shot split";
+  head.append(add);
+  nav.append(head);
+  shots.forEach(view => {
+    const row = el("button", "shot-item seq" + (state.view === "shot" && view.key === state.shot ? " sel" : "") + (view.counts.approved ? " done" : ""));
+    row.append(el("span", "num", String(view.number)));
+    const text = el("span", "txt");
+    text.append(el("span", "name", view.label));
+    row.append(text);
+    row.onclick = () => go("shot", view.key);
+    droppable(row, takes => moveTakes(takes, view.key));
+    nav.append(row);
+  });
+  if (!shots.length) nav.append(el("div", "hint side-note", "No shots yet."));
+  if (state.view === "unsorted") {
+    const label = el("div", "side-head");
+    label.append(el("span", "", state.filter === "hidden" ? "Hidden takes" : "Unsorted folders"));
+    droppable(label, takes => moveTakes(takes, null));
+    nav.append(label);
+    sources.forEach(view => {
+      const row = el("button", "shot-item src" + (view.key === state.shot ? " sel" : ""));
+      row.append(el("span", "name", view.label), el("span", "counts", `${Object.values(view.counts).reduce((a, b) => a + b, 0)} take(s)`));
+      row.onclick = () => go("unsorted", view.key);
+      draggable(row, () => view.setups.flatMap(setup => setup.takes.filter(visible).map(take => take.sha256)));
+      nav.append(row);
+    });
+  }
+
+  const takesTools = state.view === "unsorted" || (state.view === "shot" && state.step === "takes");
+  document.querySelectorAll(".takes-tool").forEach(node => { node.hidden = !takesTools; });
+  $("#btn-compare").textContent = `Compare (${state.picked.size})`;
+  $("#btn-compare").disabled = state.picked.size < 2;
+
+  const main = $("#main");
+  const planMounted = state.view === "shot" && state.step === "plan" && $("#plan").parentElement === main && plan.shot === state.shot;
+  if (planMounted) { paintWorkspaceHead(currentView()); return; }
+  const editing = state.view === "shot" && state.step === "assets" && main.querySelector("textarea:focus");
+  if (editing) return;
+  if (state.view === "setup" && main.querySelector(".setup select:focus")) return;
+  if (state.view === "story" && main.querySelector(".story")) return;  // the Story page redraws itself; never under the cursor
+  parkPlan();
+  [...main.children].forEach(node => { if (node.id !== "empty") node.remove(); });
+  clearTimeout(studio.timer);
+  if (state.view === "sequence") renderBoard(main);
+  else if (state.view === "library") renderLibrary(main);
+  else if (state.view === "queue") renderQueueView(main);
+  else if (state.view === "story") { if (typeof renderStoryView === "function") renderStoryView(main); }
+  else if (state.view === "setup") { if (typeof renderSetupView === "function") renderSetupView(main); }
+  else renderShot(currentView());
+}
+
+// ---------------------------------------------------------------- sequence board
+async function renderBoard(main) {
+  const holder = el("div", "view");
+  const top = el("div", "shot-head");
+  top.append(el("h2", "", "Sequence"));
+  const add = el("button", "btn btn-gen", "+ Add shot");
+  add.onclick = () => openStoryToAddShot();
+  add.title = "Shots come from the story's shot split";
+  const many = el("button", "btn", "Queue shots…");
+  many.title = "Queue takes for several shots at once, each with its own saved workflow, prompt and images";
+  many.onclick = queueShots;
+  const play = el("button", "btn btn-ghost", "▶ Play approved takes");
+  play.disabled = !sequenceShots().some(view => view.approved_take);
+  play.onclick = playSequence;
+  top.append(add, many, play);
+  holder.append(top);
+  holder.append(el("p", "hint", "Your shots in the order of the film. Each shot goes through four steps: plan it, get its assets ready, generate and pick takes, and approve the final take."));
+  const list = el("div", "board");
+  holder.append(list);
+  main.append(holder);
+  let data;
+  try { data = studio.board = await api("/api/board"); } catch (error) { list.append(el("p", "hint", error.message)); return; }
+  const told = data.story;
+  const banner = el("div", "box story-box" + (told.step === "done" ? " done" : ""));
+  const words = el("div", "story-words");
+  words.append(el("strong", "", told.logline || (told.idea ? told.idea : "This project has no story yet")),
+    el("span", "hint", told.step === "done" ? `${told.shots} shot(s) in the story${told.seconds ? ` · ${Math.round(told.seconds)} seconds` : ""}` : `Next in Story: ${told.todo}`));
+  const open = el("button", told.step === "done" ? "btn btn-ghost" : "btn btn-gen", told.idea ? "Open Story" : "Start with the idea");
+  open.onclick = () => go("story");
+  banner.append(words, open);
+  list.append(banner);
+  if (!data.shots.length) {
+    const empty = el("div", "box");
+    empty.append(el("strong", "", "No shots yet"), el("p", "hint", "Shots come from the story: write the idea, have it challenged, split the script into shots and create them from the Story page."));
+    list.append(empty);
+  }
+  data.shots.forEach((row, index) => {
+    const line = el("div", "board-row");
+    const num = el("span", "big-num", String(row.number));
+    const name = el("button", "board-name");
+    name.append(el("strong", "", row.name), el("span", "hint", [row.model, row.note].filter(Boolean).join(" · ")));
+    name.onclick = () => go("shot", row.key, nextStep(row).step);
+    const chip = (step, text, cls) => { const button = el("button", `step-chip ${cls}`); button.append(el("b", "", STEPS.find(s => s[0] === step)[1]), el("span", "", text)); button.onclick = () => go("shot", row.key, step); return button; };
+    const order = el("span", "order show");
+    const up = el("span", "arrow" + (index === 0 ? " off" : ""), "▲"), down = el("span", "arrow" + (index === data.shots.length - 1 ? " off" : ""), "▼");
+    up.onclick = () => reorderShot(row.key, -1);
+    down.onclick = () => reorderShot(row.key, 1);
+    order.append(up, down);
+    line.append(num, name, ...STEPS.map(([step]) => chip(step, stepText(row, step).text, stepText(row, step).cls)), order);
+    list.append(line);
+  });
+  if (data.unsorted) {
+    const note = el("button", "btn btn-ghost", `${data.unsorted} take(s) are not filed under a shot yet · open Unsorted`);
+    note.onclick = () => go("unsorted");
+    holder.append(note);
+  }
+}
+
+function stepText(row, step) {
+  if (step === "plan") {
+    if (!row.plan.answered) return { text: "Not started", cls: "" };
+    if (row.plan.open_findings) return { text: `${row.plan.open_findings} finding(s) open`, cls: "warn" };
+    if (row.plan.reviewed) return { text: "Reviewed", cls: "done" };
+    return { text: `${row.plan.answered}/${row.plan.of} answered`, cls: row.plan.answered >= row.plan.of ? "warn" : "" };
+  }
+  if (step === "assets") {
+    if (!row.assets.total) return { text: "Plan first", cls: "" };
+    if (row.assets.running) return { text: `Generating ${row.assets.running}…`, cls: "run" };
+    return { text: `${row.assets.ready} of ${row.assets.total} ready`, cls: row.assets.open ? "warn" : "done" };
+  }
+  if (step === "takes") {
+    if (!row.takes.total) return { text: "No takes", cls: "" };
+    if (row.takes.pending) return { text: `${row.takes.pending} to review`, cls: "warn" };
+    return { text: `${row.takes.total} take(s)`, cls: "done" };
+  }
+  return row.final ? { text: "Approved", cls: "done" } : { text: "No pick yet", cls: "" };
+}
+
+function nextStep(row) {
+  if (!row.plan.answered || row.plan.answered < row.plan.of) return { step: "plan", text: "Next: finish the plan" };
+  if (!row.plan.reviewed) return { step: "plan", text: "Next: review the plan" };
+  if (row.plan.open_findings) return { step: "plan", text: `Next: resolve ${row.plan.open_findings} finding(s)` };
+  if (row.assets.open) return { step: "assets", text: `Next: close ${row.assets.open} asset gap(s)` };
+  if (!row.takes.total) return { step: "takes", text: "Next: generate takes" };
+  if (!row.final && row.takes.pending) return { step: "takes", text: `Next: review ${row.takes.pending} take(s)` };
+  if (!row.final) return { step: "takes", text: "Next: pick a take" };
+  return { step: "final", text: "Done" };
+}
+
+// ---------------------------------------------------------------- shot workspace
+function workspaceHead(shot, main) {
+  const head = el("div", "shot-head ws-head");
+  head.append(el("span", "big-num", String(shot.number)));
+  const title = el("div", "ws-title");
+  title.append(el("h2", "", shot.label), el("div", "hint", shot.note || ""));
+  head.append(title, el("span", "grow"));
+  const tool = (label, fn, hint) => { const button = el("button", "btn btn-sm btn-ghost", label); button.onclick = fn; if (hint) button.title = hint; return button; };
+  head.append(
+    tool("Edit", async () => {
+      let row = {};
+      try { row = (await api("/api/story")).shots.find(item => item.shot_id === shot.key) || {}; } catch { /* edit with what the page knows */ }
+      const answer = await ask({ title: `Shot ${shot.number}`, okLabel: "Save", text: "This is the shot's row in the story's shot split.",
+        fields: [{ id: "title", label: "Name", value: row.title || shot.label, required: true },
+          { id: "action", label: "What we see and hear, from the first frame to the last", value: row.action || shot.note || "", multiline: true },
+          { id: "purpose", label: "What the shot is for", value: row.purpose || "" },
+          { id: "seconds", label: "Length in seconds", value: row.seconds ?? "" }] });
+      if (answer) act(`/api/story/shot/${shot.key}`, answer);
+    }, "Change this shot's name, action, purpose or length; the story's shot split is updated"),
+    tool("Story", () => go("story"), "Open the whole story and its shot split"),
+    tool("Remove", async () => {
+      const answer = await ask({ title: `Remove "${shot.label}" from the sequence?`, okLabel: "Remove shot", danger: true,
+        text: "Its takes go back to Unsorted. Nothing is deleted, and its plan stays on disk." });
+      if (answer) act(`/api/sequence/${shot.key}`, { remove: true });
+    }, "Takes go back to Unsorted; nothing is deleted"));
+  const next = el("button", "btn btn-gen", "…");
+  next.id = "ws-next";
+  head.append(next);
+  main.append(head);
+  const tabs = el("div", "ws-steps");
+  tabs.id = "ws-steps";
+  main.append(tabs);
+  droppable(head, takes => moveTakes(takes, shot.key));
+  paintWorkspaceHead(shot);
+}
+
+async function paintWorkspaceHead(shot) {
+  const tabs = $("#ws-steps");
+  if (!tabs || !shot) return;
+  const draw = row => {
+    tabs.replaceChildren(...STEPS.map(([step, label], index) => {
+      const info = row ? stepText(row, step) : { text: "", cls: "" };
+      const button = el("button", `ws-step ${info.cls}` + (state.step === step ? " sel" : ""));
+      button.append(el("b", "", `${index + 1} ${label}`), el("span", "", info.text));
+      button.onclick = () => goStep(step);
+      return button;
+    }));
+    const next = $("#ws-next");
+    if (next && row) {
+      const todo = nextStep(row);
+      next.textContent = todo.text;
+      next.hidden = todo.text === "Done" || todo.step === state.step && todo.step !== "plan";
+      next.onclick = () => goStep(todo.step);
+    }
+  };
+  draw(studio.board?.shots.find(row => row.key === shot.key));
+  try { studio.board = await api("/api/board"); draw(studio.board.shots.find(row => row.key === shot.key)); } catch { /* keep the last picture */ }
+}
+
+function renderStep(shot, main) {
+  if (state.step === "plan") {
+    const node = $("#plan");
+    node.classList.add("inline");
+    main.append(node);
+    openPlan(shot.key);
+    return true;
+  }
+  if (state.step === "assets") { renderAssets(shot, main); return true; }
+  if (state.step === "final") { renderFinal(shot, main); return true; }
+  return false;
+}
+
+function renderFinal(shot, main) {
+  const holder = el("div", "view setup");
+  if (shot.approved_take) {
+    holder.append(el("p", "hint", "The approved take of this shot. It is copied to davince/approved for the edit."));
+    const video = el("video", "final-video");
+    Object.assign(video, { src: shot.approved_take.video_url, controls: true, loop: true, playsInline: true });
+    holder.append(video);
+  } else {
+    const box = el("div", "box");
+    box.append(el("strong", "", "No approved take yet"), el("p", "hint", "Generate takes, review them and approve the one you want. It then appears here and in the sequence playback."));
+    const button = el("button", "btn btn-gen", "Go to Takes");
+    button.onclick = () => goStep("takes");
+    box.append(button);
+    holder.append(box);
+  }
+  main.append(holder);
+}
+
+// ---------------------------------------------------------------- assets step
+async function renderAssets(shot, main) {
+  const holder = el("div", "view setup assets");
+  holder.id = "assets-view";
+  main.append(holder);
+  studio.assetsPrint = "";
+  await refreshAssets(shot.key, holder);
+}
+
+async function refreshAssets(shotKey, holder) {
+  clearTimeout(studio.timer);
+  if (!holder.isConnected || state.view !== "shot" || state.step !== "assets" || state.shot !== shotKey) return;
+  let data;
+  try { data = await api(`/api/sequence/${shotKey}/assets`); } catch (error) { holder.replaceChildren(el("p", "hint", error.message)); return; }
+  const print = JSON.stringify(data);
+  if (print !== studio.assetsPrint && !holder.querySelector("textarea:focus")) {
+    studio.assetsPrint = print;
+    studio.assets = data;
+    paintAssets(data, holder);
+  }
+  const running = data.jobs.some(job => job.status !== "error");
+  studio.timer = setTimeout(() => refreshAssets(shotKey, holder), running ? 3000 : 12000);
+}
+
+function paintAssets(data, holder) {
+  holder.replaceChildren();
+  if (!data.planned) {
+    const box = el("div", "box");
+    box.append(el("strong", "", "Plan the shot first"), el("p", "hint", "The assets a shot needs are worked out from its plan: who is in frame, where, what the camera sees."));
+    const button = el("button", "btn btn-gen", "Go to Plan");
+    button.onclick = () => goStep("plan");
+    box.append(button);
+    holder.append(box);
+    return;
+  }
+  holder.append(el("p", "hint", `Everything this shot needs, worked out from its plan. ${data.ready} of ${data.total} ready. Generate what is missing here: images are made with Nano Banana through your ComfyUI window and use its credits. Approving an image files it in the library for every later shot.`));
+  if (!data.client.connected) {
+    const warn = el("div", "box warn-box");
+    warn.append(el("strong", "", "ComfyUI is not connected"), el("p", "hint", "Open ComfyUI, sign in and keep its window visible. Image generation runs through that window."));
+    holder.append(warn);
+  }
+  data.needs.forEach(need => holder.append(assetCard(data, need)));
+  if (!data.open) {
+    const done = el("div", "plan-foot");
+    const button = el("button", "btn btn-gen", "Assets ready · go to Takes ›");
+    button.onclick = () => goStep("takes");
+    done.append(button);
+    holder.append(done);
+  }
+}
+
+function thumbUrl(token, width) { return `/api/images/thumb?token=${encodeURIComponent(token)}${width ? "&width=" + width : ""}`; }
+function fileUrl(token) { return `/api/images/file?token=${encodeURIComponent(token)}`; }
+
+function assetCard(data, need) {
+  const shotKey = data.shot_id;
+  const call = async (path, body) => {
+    try { const fresh = await api(`/api/sequence/${shotKey}/assets/${path}`, { need: need.id, ...body }); studio.assetsPrint = ""; studio.assets = fresh; paintAssets({ ...fresh, client: data.client }, $("#assets-view")); refreshAssets(shotKey, $("#assets-view")); return fresh; }
+    catch (error) { toast(error.message, "err"); }
+  };
+  const card = el("div", `asset-card ${need.status}`);
+  const top = el("div", "asset-top");
+  const picture = need.token ? el("img", "asset-main") : el("div", "asset-main hole", { character: "person", location: "place", prop: "object", frame: "frame" }[need.kind]);
+  if (need.token) { picture.src = thumbUrl(need.token); picture.onclick = () => zoom(fileUrl(need.token)); }
+  const text = el("div", "asset-text");
+  text.append(el("strong", "", need.title), el("div", "hint", need.why));
+  const label = { ready: "Ready", candidate: need.candidates.length ? "Pick one" : "Not approved", missing: "Missing", blocked: "Waiting", optional: "Optional" }[need.status];
+  top.append(picture, text, el("span", `st ${need.status === "optional" ? "low" : need.status === "blocked" ? "candidate" : need.status}`, label));
+  card.append(top);
+  const body = el("div", "asset-body");
+  const jobs = data.jobs.filter(job => job.need === need.id);
+  const running = jobs.filter(job => job.status !== "error");
+  if (need.waits.length && need.status !== "ready") body.append(el("div", "hint", `Waits for: ${need.waits.join(", ")}. You can still choose your own image.`));
+  if (need.candidates.length) {
+    const grid = el("div", "cand-grid");
+    need.candidates.forEach(candidate => {
+      const cell = el("div", "cand");
+      const image = el("img");
+      image.loading = "lazy";
+      image.src = thumbUrl(candidate.token);
+      image.onclick = () => zoom(fileUrl(candidate.token));
+      const row = el("div", "cand-acts");
+      const approve = el("button", "btn btn-sm btn-approve", "Approve");
+      approve.title = "Use this image for the shot and file it in the library";
+      approve.onclick = () => call("approve", { candidate: candidate.id });
+      const drop = el("button", "btn btn-sm btn-ghost", "Discard");
+      drop.onclick = () => call("discard", { candidate: candidate.id });
+      row.append(approve, drop);
+      cell.append(image, row);
+      grid.append(cell);
+    });
+    body.append(grid);
+  }
+  if (running.length) body.append(el("div", "analysing", `Generating ${running.length} image(s)…` + (running.some(job => job.status === "awaiting_client") ? " waiting for your ComfyUI window" : "")));
+  jobs.filter(job => job.status === "error").slice(-1).forEach(job => body.append(el("div", "blocked", `Last generation failed: ${job.error}`)));
+
+  const controls = el("div", "asset-controls");
+  const count = el("select", "move-select");
+  [1, 2, 4, 8].forEach(n => { const option = el("option", "", `${n} variant${n > 1 ? "s" : ""}`); option.value = n; count.append(option); });
+  count.value = localStorage.getItem("studio.variants") || 4;
+  count.onchange = () => localStorage.setItem("studio.variants", count.value);
+  const editor = el("textarea", "asset-prompt");
+  editor.rows = 5;
+  editor.value = need.prompt;
+  editor.hidden = !studio.openPrompt.has(need.id);
+  editor.onchange = () => call("prompt", { prompt: editor.value });
+  const edit = el("button", "btn btn-sm btn-ghost", need.prompt_edited ? "Edit prompt (changed)" : "Edit prompt");
+  edit.onclick = () => { studio.openPrompt.has(need.id) ? studio.openPrompt.delete(need.id) : studio.openPrompt.add(need.id); editor.hidden = !studio.openPrompt.has(need.id); if (!editor.hidden) editor.focus(); };
+  const generate = el("button", "btn btn-sm btn-gen", need.candidates.length || need.token ? "Generate more" : "Generate");
+  const waiting = need.waits.length > 0 && need.status !== "ready";
+  generate.disabled = waiting || !data.client.connected || studio.busyNeed === need.id;
+  generate.title = waiting ? "Get the assets it waits for ready first" : "Nano Banana Pro through your ComfyUI window; uses ComfyUI credits";
+  generate.onclick = async () => {
+    studio.busyNeed = need.id;
+    generate.disabled = true;
+    try {
+      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, { need: need.id, count: Number(count.value), prompt: editor.value });
+      toast(`${fresh.queued} image(s) queued`, "ok");
+      studio.assetsPrint = "";
+      pollQueue();
+    } catch (error) { toast(error.message, "err"); }
+    studio.busyNeed = "";
+    refreshAssets(shotKey, $("#assets-view"));
+  };
+  const choose = el("button", "btn btn-sm btn-ghost", "Choose or upload image…");
+  choose.title = "Use an image you already have: from the library, from ComfyUI, or a file";
+  choose.onclick = () => openPicker(chosen => call("adopt", { token: chosen.token }));
+  const notes = el("ul", "hint asset-notes");
+  notes.hidden = true;
+  const write = el("button", "btn btn-sm btn-ghost", `Write prompt with ${providerLabel()}`);
+  write.disabled = !$("#assistant").value;
+  write.title = "The assistant reads the shot plan and the reference images and writes the image prompt. Nothing is generated until you press Generate.";
+  write.onclick = async () => {
+    write.disabled = true;
+    write.textContent = `Asking ${providerLabel()}…`;
+    try {
+      const result = await api("/api/assets/write", { provider: $("#assistant").value, shot_id: shotKey, need: need.id, current: editor.value });
+      editor.value = result.prompt;
+      editor.hidden = false;
+      studio.openPrompt.add(need.id);
+      notes.replaceChildren(...result.notes.map(note => el("li", "", note)), ...result.questions.map(question => el("li", "", `Question for you: ${question}`)));
+      notes.hidden = !notes.children.length;
+      await api(`/api/sequence/${shotKey}/assets/prompt`, { need: need.id, prompt: result.prompt });
+      studio.assetsPrint = "";
+      toast("Prompt written. Read it, change it if you like, then press Generate.", "ok");
+    } catch (error) { toast(error.message, "err"); }
+    write.disabled = false;
+    write.textContent = `Write prompt with ${providerLabel()}`;
+  };
+  controls.append(count, generate, edit, write, choose);
+  if (need.handoff && need.status !== "ready") {
+    const hand = el("button", "btn btn-sm btn-ghost", `Use the ${need.handoff.frame} frame of shot ${need.handoff.shot}`);
+    hand.title = `From its approved take ${need.handoff.take}. Optional: it makes the two shots join exactly.`;
+    hand.onclick = () => call("adopt", { token: need.handoff.token });
+    const peek = el("img", "handoff-peek");
+    peek.src = thumbUrl(need.handoff.token);
+    peek.onclick = () => zoom(fileUrl(need.handoff.token));
+    controls.append(peek, hand);
+  }
+  const others = need.options.filter(option => option.id !== need.chosen);
+  if (others.length) {
+    const use = el("select", "move-select");
+    const first = el("option", "", "Use a library image…");
+    first.value = "";
+    use.append(first);
+    others.forEach(option => { const item = el("option", "", `${option.label} (${option.status})`); item.value = option.id; use.append(item); });
+    use.onchange = () => { if (use.value) call("use", { variant: use.value }); };
+    controls.append(use);
+  }
+  const refs = el("div", "asset-refs");
+  if (need.refs.length) {
+    refs.append(el("span", "hint", "Built from:"));
+    need.refs.forEach(token => { const image = el("img"); image.src = thumbUrl(token); image.onclick = () => zoom(fileUrl(token)); refs.append(image); });
+  } else refs.append(el("span", "hint", "Built from the prompt only (no reference image in the library yet)."));
+  if (need.status === "ready" && !need.candidates.length && !running.length) {
+    const more = el("details", "asset-more");
+    more.append(el("summary", "", "Change or make another version"), refs, controls, editor, notes);
+    body.append(more);
+  } else body.append(refs, controls, editor, notes);
+  card.append(body);
+  return card;
+}
+
+// ---------------------------------------------------------------- library
+async function renderLibrary(main) {
+  const holder = el("div", "view");
+  holder.id = "library-view";
+  main.append(holder);
+  await refreshLibrary(holder);
+}
+
+async function refreshLibrary(holder) {
+  clearTimeout(studio.timer);
+  if (!holder.isConnected || state.view !== "library") return;
+  let data;
+  try { data = await api("/api/assets/library"); } catch (error) { holder.replaceChildren(el("p", "hint", error.message)); return; }
+  const print = JSON.stringify(data);
+  if (print !== studio.libraryPrint && !holder.querySelector("textarea:focus, input:focus")) { studio.libraryPrint = print; paintLibrary(data, holder); }
+  const running = Object.values(data.work).some(work => work.running);
+  studio.timer = setTimeout(() => refreshLibrary(holder), running ? 3000 : 15000);
+}
+
+function variantForm(data, holder, preset) {
+  const form = el("div", "box lib-form");
+  const kind = el("select", "move-select");
+  [["character", "Character"], ["location", "Location"], ["prop", "Object"]].forEach(([value, label]) => { const option = el("option", "", label); option.value = value; kind.append(option); });
+  const asset = el("input");
+  asset.placeholder = "Name, for example Maya or Hospital corridor";
+  const variant = el("input");
+  variant.placeholder = "Variant label, for example profile, wet, night, toward the door";
+  const description = el("textarea");
+  description.rows = 2;
+  description.placeholder = "What should this image show? For a new asset, describe the person, place or object.";
+  const promptBox = el("textarea", "asset-prompt");
+  promptBox.rows = 5;
+  promptBox.hidden = true;
+  const notes = el("ul", "hint asset-notes");
+  notes.hidden = true;
+  if (preset) { kind.value = preset.kind; asset.value = preset.name; kind.disabled = true; asset.disabled = true; }
+  const fields = () => ({ kind: kind.value, asset: asset.value.trim(), variant: variant.value.trim(), description: description.value.trim() });
+  const count = el("select", "move-select");
+  [1, 2, 4, 8].forEach(n => { const option = el("option", "", `${n} variant${n > 1 ? "s" : ""}`); option.value = n; count.append(option); });
+  count.value = localStorage.getItem("studio.variants") || 4;
+  const check = () => { const f = fields(); if (!f.asset || !f.variant) { toast("Give the asset a name and the variant a short label", "err"); return null; } return f; };
+  const show = el("button", "btn btn-sm btn-ghost", "Show prompt");
+  show.onclick = async () => { const f = check(); if (!f) return; try { const target = await api("/api/assets/library/target", f); promptBox.value = target.prompt; promptBox.hidden = false; } catch (error) { toast(error.message, "err"); } };
+  const write = el("button", "btn btn-sm btn-ghost", `Write prompt with ${providerLabel()}`);
+  write.disabled = !$("#assistant").value;
+  write.onclick = async () => {
+    const f = check();
+    if (!f) return;
+    write.disabled = true;
+    write.textContent = `Asking ${providerLabel()}…`;
+    try {
+      const result = await api("/api/assets/write", { provider: $("#assistant").value, ...f, current: promptBox.hidden ? "" : promptBox.value, instruction: f.description });
+      promptBox.value = result.prompt;
+      promptBox.hidden = false;
+      notes.replaceChildren(...result.notes.map(note => el("li", "", note)), ...result.questions.map(question => el("li", "", `Question for you: ${question}`)));
+      notes.hidden = !notes.children.length;
+    } catch (error) { toast(error.message, "err"); }
+    write.disabled = false;
+    write.textContent = `Write prompt with ${providerLabel()}`;
+  };
+  const generate = el("button", "btn btn-sm btn-gen", "Generate");
+  generate.disabled = !data.client.connected;
+  generate.title = "Nano Banana Pro through your ComfyUI window; uses ComfyUI credits";
+  generate.onclick = async () => {
+    const f = check();
+    if (!f) return;
+    generate.disabled = true;
+    try {
+      const result = await api("/api/assets/library/generate", { ...f, count: Number(count.value), prompt: promptBox.hidden ? null : promptBox.value });
+      toast(`${result.queued} image(s) queued. They appear on the asset when they finish.`, "ok");
+      studio.libraryForm = null;
+      studio.libraryPrint = "";
+      pollQueue();
+      refreshLibrary(holder);
+    } catch (error) { toast(error.message, "err"); generate.disabled = false; }
+  };
+  const cancel = el("button", "btn btn-sm btn-ghost", "Cancel");
+  cancel.onclick = () => { studio.libraryForm = null; studio.libraryPrint = ""; refreshLibrary(holder); };
+  const row = el("div", "asset-controls");
+  row.append(count, generate, show, write, cancel);
+  const grid = el("div", "lib-form-grid");
+  grid.append(kind, asset, variant);
+  form.append(el("strong", "", preset ? `New variant of ${preset.name}` : "New asset"), grid, description, row, promptBox, notes);
+  if (!data.client.connected) form.append(el("div", "blocked", "ComfyUI is not connected. Open it and sign in to generate."));
+  return form;
+}
+
+function paintLibrary(data, holder) {
+  holder.replaceChildren();
+  const head = el("div", "shot-head");
+  head.append(el("h2", "", "Library"));
+  const fresh = el("button", "btn btn-gen", "+ New asset");
+  fresh.onclick = () => { studio.libraryForm = "new"; studio.libraryPrint = ""; paintLibrary(data, holder); };
+  head.append(fresh);
+  holder.append(head, el("p", "hint", "Every character, location, object and frame in this project. Assets you approve are filed here and offered to every later shot. Make a new variant of an asset, or a whole new asset, right here."));
+  if (studio.libraryForm === "new") holder.append(variantForm(data, holder, null));
+  const known = new Set(data.assets.map(asset => asset.id));
+  const pending = Object.keys(data.work).filter(id => !known.has(id)).map(id => ({ id, kind: id.split(":")[0], key: id.split(":")[1], name: id.split(":")[1], variants: [], used_in: [] }));
+  [["character", "Characters"], ["location", "Locations"], ["prop", "Objects"], ["frame", "Frames"]].forEach(([kind, title]) => {
+    const items = [...data.assets, ...pending].filter(asset => asset.kind === kind);
+    const section = el("section", "setup");
+    section.append(el("h3", "lib-title", `${title} (${items.length})`));
+    if (!items.length) section.append(el("p", "hint", "Nothing here yet."));
+    items.forEach(asset => {
+      const card = el("div", "lib-asset");
+      const text = el("div", "lib-text");
+      text.append(el("strong", "", asset.name), el("div", "hint", asset.used_in.length ? `Used in: ${asset.used_in.join(", ")}` : "Not used by a planned shot yet"));
+      if (kind !== "frame") {
+        const more = el("button", "btn btn-sm btn-ghost", "+ New variant");
+        more.onclick = () => { studio.libraryForm = asset.id; studio.libraryPrint = ""; paintLibrary(data, holder); };
+        text.append(more);
+      }
+      const right = el("div", "lib-right");
+      const strip = el("div", "lib-strip");
+      asset.variants.forEach(variant => {
+        const cell = el("div", "lib-var");
+        if (variant.token) { const image = el("img"); image.loading = "lazy"; image.src = thumbUrl(variant.token); image.onclick = () => zoom(fileUrl(variant.token)); cell.append(image); }
+        else cell.append(el("div", "hole", "no image"));
+        const line = el("div", "lib-cap");
+        line.append(el("span", "", variant.label), el("span", `st ${variant.status === "approved" || variant.status === "provided" ? "ready" : variant.status === "missing" ? "missing" : "candidate"}`, variant.status));
+        cell.title = variant.note || "";
+        cell.append(line);
+        strip.append(cell);
+      });
+      right.append(strip);
+      const work = data.work[asset.id];
+      if (work?.running) right.append(el("div", "analysing", `Generating ${work.running} image(s)…`));
+      (work?.errors || []).forEach(error => right.append(el("div", "blocked", `Last generation failed: ${error}`)));
+      if (work?.candidates.length) {
+        right.append(el("div", "hint", "New images waiting for you:"));
+        const grid = el("div", "cand-grid");
+        work.candidates.forEach(candidate => {
+          const cell = el("div", "cand");
+          const image = el("img");
+          image.loading = "lazy";
+          image.src = thumbUrl(candidate.token);
+          image.onclick = () => zoom(fileUrl(candidate.token));
+          const row = el("div", "cand-acts");
+          const decide = approve => async () => { try { await api("/api/assets/library/decide", { target: candidate.target, candidate: candidate.id, approve }); studio.libraryPrint = ""; refreshLibrary(holder); } catch (error) { toast(error.message, "err"); } };
+          const approve = el("button", "btn btn-sm btn-approve", `Approve as "${candidate.variant}"`);
+          approve.onclick = decide(true);
+          const drop = el("button", "btn btn-sm btn-ghost", "Discard");
+          drop.onclick = decide(false);
+          row.append(approve, drop);
+          cell.append(image, row);
+          grid.append(cell);
+        });
+        right.append(grid);
+      }
+      if (studio.libraryForm === asset.id) right.append(variantForm(data, holder, { kind, name: asset.name }));
+      card.append(text, right);
+      section.append(card);
+    });
+    holder.append(section);
+  });
+}
+
+// ---------------------------------------------------------------- queue several shots together
+/* Every shot has its own saved setup (workflow, model, prompt, images). Here the director ticks the shots to
+   generate and how many takes each; the jobs go onto ComfyUI's queue one after another and run there. */
+async function queueShots() {
+  let data;
+  try { data = await api("/api/sequence/setups"); } catch (error) { toast(error.message, "err"); return; }
+  const STATE = { ready: "ready", "no setup": "no saved setup: open its Takes step and save one", "from a take": "set up from an earlier take: open its Takes step and save a workflow setup",
+    "workflow not ready": "its workflow is not ready (see Setup)" };
+  const dialog = el("dialog", "dlg ask queue-shots");
+  const head = el("div", "dlg-head");
+  const close = el("button", "x", "×");
+  close.type = "button";
+  head.append(el("h3", "", "Queue shots"), close);
+  dialog.append(head, el("p", "ask-text", "Tick the shots to generate. Each uses its own saved workflow, model, prompt and images. The takes are put on ComfyUI's queue in this order and run one after another while you carry on; they appear under each shot as they finish."));
+  const list = el("div", "qs-list");
+  const rows = data.shots.map(shot => {
+    const row = el("label", "qs-row" + (shot.state === "ready" ? "" : " off"));
+    const tick = el("input");
+    tick.type = "checkbox";
+    tick.checked = shot.state === "ready";
+    tick.disabled = shot.state !== "ready";
+    const count = el("input");
+    count.type = "number";
+    count.min = "1";
+    count.max = "30";
+    count.value = shot.count;
+    count.disabled = shot.state !== "ready";
+    count.title = "Number of takes";
+    const text = el("span", "qs-name");
+    text.append(el("strong", "", `${shot.number} · ${shot.name}`), el("span", "hint", shot.state === "ready" ? shot.workflow : STATE[shot.state]));
+    row.append(tick, text, count);
+    list.append(row);
+    return { shot, tick, count };
+  });
+  if (!rows.length) list.append(el("p", "hint", "There are no shots in the sequence yet."));
+  dialog.append(list);
+  const total = el("span", "hint");
+  const foot = el("div", "dlg-foot");
+  const cancel = el("button", "btn btn-ghost", "Cancel");
+  cancel.type = "button";
+  const send = el("button", "btn btn-gen", "Queue");
+  send.type = "button";
+  const recount = () => {
+    const picked = rows.filter(row => row.tick.checked);
+    const takes = picked.reduce((sum, row) => sum + (Number(row.count.value) || 0), 0);
+    total.textContent = picked.length ? `${picked.length} shot(s), ${takes} take(s)` : "No shot ticked";
+    send.disabled = !picked.length || !data.client.connected;
+    send.textContent = data.client.connected ? "Queue" : "ComfyUI window not connected";
+  };
+  rows.forEach(row => { row.tick.onchange = recount; row.count.oninput = recount; });
+  recount();
+  foot.append(total, el("span", "grow"), cancel, send);
+  dialog.append(foot);
+  const finish = () => { dialog.close(); dialog.remove(); };
+  cancel.onclick = close.onclick = finish;
+  dialog.addEventListener("cancel", event => { event.preventDefault(); finish(); });
+  send.onclick = async () => {
+    send.disabled = true;
+    send.textContent = "Queuing…";
+    const shots = rows.filter(row => row.tick.checked).map(row => ({ id: row.shot.id, count: Number(row.count.value) || row.shot.count }));
+    try {
+      const result = await api("/api/sequence/queue", { shots, provider: $("#assistant").value });
+      toast(`${result.takes} take(s) queued for ${result.queued.length} shot(s).`, "ok");
+      result.skipped.forEach(item => toast(`${item.shot}: ${item.why}`, "err"));
+      finish();
+      await pollQueue();
+      go("queue");
+    } catch (error) { toast(error.message, "err"); recount(); }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// ---------------------------------------------------------------- queue view
+function renderQueueView(main) {
+  const holder = el("div", "view");
+  const head = el("div", "shot-head");
+  head.append(el("h2", "", "Queue"));
+  const cancel = el("button", "btn btn-archive", "Cancel all waiting and running");
+  cancel.onclick = async () => { try { const result = await api("/api/takes/queue/cancel", {}); toast(`${result.cancelled} job(s) cancelled`); await pollQueue(); render(); } catch (error) { toast(error.message, "err"); } };
+  head.append(cancel);
+  holder.append(head, el("p", "hint", "Everything Director sent to ComfyUI: images and takes. Jobs run through your ComfyUI window, one after another."));
+  const list = el("ul", "queue-list wide");
+  const text = { awaiting_client: "waiting for ComfyUI", client_submitting: "submitting", queued: "queued", running: "running", done: "done", error: "failed", cancelled: "cancelled", cancelling: "cancelling" };
+  (queueJobs || []).forEach(job => {
+    const row = el("li");
+    row.append(el("span", "q-label", `${job.kind === "asset" ? "Image" : "Take"} · ${job.what || job.shot}`));
+    row.append(el("span", `q-status ${job.status}`, text[job.status] + (job.status === "running" && job.progress ? ` ${job.progress}%` : "")));
+    row.append(el("span", "q-sub", [job.shot, job.model, job.created.replace("T", " "), job.error].filter(Boolean).join(" · ")));
+    list.append(row);
+  });
+  if (!(queueJobs || []).length) list.append(el("li", "", "Nothing has been queued yet."));
+  holder.append(list);
+  main.append(holder);
+}
+
+$("#queue-pill").onclick = () => go("queue");

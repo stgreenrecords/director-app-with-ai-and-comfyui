@@ -1,0 +1,15 @@
+# Director's own environment and everything it writes while it runs
+.venv/
+__pycache__/
+*.pyc
+data/
+config.json
+tools/models/
+# Local settings of coding agents
+.claude/
+.agents/
+# Editors and systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

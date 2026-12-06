@@ -1,0 +1,12 @@
+{
+  "_about": "Copy to config.json to change a setting by hand. The guided setup writes config.json for you.",
+  "port": 8777,
+  "comfy_url": "http://127.0.0.1:8188",
+  "workflows_dir": "C:/path/to/ComfyUI/user/default/workflows",
+  "comfy_input_dir": "C:/path/to/ComfyUI/input",
+  "comfy_output_dir": "C:/path/to/ComfyUI/output",
+  "comfy_custom_nodes_dir": "C:/path/to/ComfyUI/custom_nodes",
+  "claude_cli": "",
+  "codex_cli": "",
+  "assistant_models": {}
+}

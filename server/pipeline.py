@@ -1,0 +1,482 @@
+"""The workflows Director generates with, and whether each one is fit to run.
+
+A project names one ComfyUI workflow file per job: images, LTX video, MiniMax video. Director converts the
+file exactly as the ComfyUI frontend would, sets only the prompt, seed, images, duration and save folder,
+and sends it through the user's ComfyUI window. The user may change a workflow at any time; before every
+run, and on the Setup page, Director checks that it still loads and that the wires it relies on are in place.
+It never edits a workflow file: problems are reported for the user to fix in ComfyUI.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+import compose
+from converter import Converter, ConverterError, dangling_links, missing_required
+
+ROLES = {
+    "image": {"label": "Images", "what": "characters, locations, objects and frames", "kind": "image", "family": None},
+    "video_ltx": {"label": "LTX · first + last frame", "what": "takes that run from a first frame to a last frame",
+                  "kind": "first_last", "family": "LTX"},
+    "video_ltx_first": {"label": "LTX · first frame", "what": "takes that start from one image and go where the prompt says",
+                        "kind": "first", "family": "LTX"},
+    "video_minimax": {"label": "MiniMax · reference pictures", "what": "takes built from reference pictures of people, "
+                      "places and objects", "kind": "pictures", "family": "MiniMax H3"},
+    "video_minimax_first_last": {"label": "MiniMax · first + last frame", "what": "takes that run from a first frame to a "
+                                 "last frame", "kind": "first_last", "family": "MiniMax H3"},
+    "video_minimax_first": {"label": "MiniMax · first frame", "what": "takes that start from one image",
+                            "kind": "first", "family": "MiniMax H3"},
+}
+VIDEO_ROLES = [role for role in ROLES if role != "image"]
+MODEL_FAMILY = {"LTX": "LTX", "MiniMax": "MiniMax H3"}   # the model named in a shot plan -> the family of a workflow
+
+
+def recommend(first: bool, last: bool, references: int, model: str | None, healthy: dict) -> dict:
+    """Which video job suits a shot, from what it has: frames, reference pictures, and the model its plan names.
+    `healthy` says for each job whether its workflow can run. -> {"role", "why", "fallback"}"""
+    family = MODEL_FAMILY.get(model or "")
+    if references and not (first and last):
+        kind, why = "pictures", (f"{references} reference picture(s) and no first-and-last frame pair: the model has to "
+                                 "take the people and the place from the pictures.")
+    elif first and last:
+        kind = "first_last"
+        why = "A first and a last frame are ready: the take runs from one to the other."
+        if references:
+            why += f" The {references} reference picture(s) were already used to make those frames."
+    elif first:
+        kind, why = "first", "Only a first frame is ready: the take starts from it and the prompt decides where it goes."
+    elif references:
+        kind, why = "pictures", f"{references} reference picture(s) are ready."
+    else:
+        return {"role": None, "why": "No frames and no reference pictures are ready yet; finish the shot's assets first.",
+                "fallback": False}
+    wanted = [role for role in VIDEO_ROLES if ROLES[role]["kind"] == kind]
+    if kind == "pictures":
+        order = wanted                                     # only MiniMax takes reference pictures
+    else:
+        order = sorted(wanted, key=lambda role: ROLES[role]["family"] != (family or "LTX"))
+    if family and kind == "pictures" and family != "MiniMax H3":
+        why += " The plan names LTX, but LTX takes no reference pictures; make a first and a last frame to use it."
+    elif family and kind != "pictures":
+        why += f" The plan names {model}."
+    for role in order:
+        if healthy.get(role):
+            fallback = role != order[0]
+            if fallback:
+                why += f" The {ROLES[order[0]]['label']} workflow is not ready (see Setup), so this one is offered instead."
+            return {"role": role, "why": why, "fallback": fallback}
+    return {"role": order[0], "why": why + " Its workflow is not ready yet; see Setup.", "fallback": False}
+MODEL_FILE = re.compile(r"\.(safetensors|gguf|ckpt|pt|pth|onnx|bin|sft)$", re.I)
+
+
+def is_link(value) -> bool:
+    return compose.is_link(value)
+
+
+def natural(key: str):
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", key)]
+
+
+def parse_api(api: dict, input_dir=None) -> dict:
+    """Prompt texts, seeds, models and image inputs of an API prompt, in the shape compose.describe expects."""
+    def node(nid):
+        return api.get(str(nid)) or {}
+
+    def title(nid):
+        return (node(nid).get("_meta") or {}).get("title") or node(nid).get("class_type")
+
+    def value(item, depth=0):
+        if is_link(item):
+            target = node(item[0])
+            inputs = target.get("inputs", {})
+            if depth < 8 and str(target.get("class_type", "")).startswith("Primitive") and "value" in inputs:
+                return value(inputs["value"], depth + 1)
+            return None
+        return item
+
+    def loaders(item, seen=None):
+        seen = set() if seen is None else seen
+        if not is_link(item) or str(item[0]) in seen or len(seen) > 40:
+            return []
+        nid = str(item[0])
+        seen.add(nid)
+        target = node(nid)
+        inputs = target.get("inputs", {})
+        if str(target.get("class_type", "")).startswith("Load") and any(k in inputs for k in ("image", "file", "video", "audio")):
+            return [nid]
+        found = []
+        for key, upstream in inputs.items():
+            if key in ("positive", "negative", "conditioning", "latent", "model", "clip", "vae", "audio_vae"):
+                continue
+            found += loaders(upstream, seen)
+        return found
+
+    text_roles: dict[str, str] = {}
+
+    def mark(link, role, depth=0):
+        if not is_link(link) or depth > 14:
+            return
+        target = node(link[0])
+        kind = str(target.get("class_type", ""))
+        inputs = target.get("inputs", {}) or {}
+        if "TextEncode" in kind:
+            text_roles.setdefault(str(link[0]), role)
+        elif "positive" in inputs and "negative" in inputs:
+            mark(inputs["negative" if link[1] == 1 else "positive"], role, depth + 1)
+        elif "conditioning" in inputs:
+            mark(inputs["conditioning"], role, depth + 1)
+
+    for item in api.values():
+        for role in ("positive", "negative"):
+            if role in (item.get("inputs") or {}):
+                mark(item["inputs"][role], role)
+
+    roles: dict[str, list] = {}
+    seeds, models, texts, parameters, prefixes = [], [], [], [], []
+
+    def add_text(nid, text, role=None):
+        for entry in texts:
+            if entry["text"] == text:
+                entry["role"] = entry.get("role") or role
+                return
+        texts.append({"node": nid, "title": title(nid), "text": text, "role": role})
+
+    for nid, item in api.items():
+        kind = str(item.get("class_type", ""))
+        inputs = item.get("inputs", {}) or {}
+        if "Guide" in kind and "Guider" not in kind and "Crop" not in kind:
+            for key in ("image", "images", "video", "audio"):
+                for source in loaders(inputs.get(key)):
+                    roles.setdefault(source, []).append({"role": "frame guide", "node": nid, "node_type": kind,
+                                                         "frame_idx": value(inputs.get("frame_idx")),
+                                                         "strength": value(inputs.get("strength"))})
+        # a first or last frame given straight to the model (image-to-video nodes)
+        for key, index in (("first_frame", 0), ("start_image", 0), ("last_frame", -1), ("end_image", -1)):
+            for source in loaders(inputs.get(key)):
+                roles.setdefault(source, []).append({"role": "frame guide", "node": nid, "node_type": kind,
+                                                     "frame_idx": index, "strength": None})
+        if ("ImgToVideo" in kind or "ImageToVideo" in kind) and "first_frame" not in inputs:
+            for source in loaders(inputs.get("image")):
+                roles.setdefault(source, []).append({"role": "frame guide", "node": nid, "node_type": kind,
+                                                     "frame_idx": 0, "strength": value(inputs.get("strength"))})
+        references = [key for key in sorted(inputs, key=natural) if key.startswith("ref_images") and is_link(inputs[key])]
+        for position, key in enumerate(references, 1):
+            for source in loaders(inputs[key]):
+                roles.setdefault(source, []).append({"role": f"semantic reference Picture {position}", "node": nid,
+                                                     "node_type": kind})
+        for key, raw in inputs.items():
+            resolved = value(raw)
+            if key in ("noise_seed", "seed") and isinstance(resolved, int):
+                seeds.append(resolved)
+            if key.endswith("_name") and isinstance(resolved, str) and MODEL_FILE.search(resolved):
+                models.append({"node_type": kind, "input": key, "file": resolved})
+            if key in ("text", "prompt") and isinstance(resolved, str) and resolved.strip():
+                source = str(raw[0]) if is_link(raw) else nid
+                add_text(source, resolved, text_roles.get(nid) or ("positive" if "TextEncode" not in kind else None))
+        if kind.startswith("Primitive") and not is_link(inputs.get("value")):
+            current = inputs.get("value")
+            if isinstance(current, str) and len(current) > 60:
+                add_text(nid, current)
+            elif current is not None:
+                parameters.append({"title": title(nid), "value": current})
+        if kind.startswith("Save") and isinstance(inputs.get("filename_prefix"), str):
+            prefixes.append(inputs["filename_prefix"])
+
+    files = []
+    for nid, item in api.items():
+        kind = str(item.get("class_type", ""))
+        inputs = item.get("inputs", {}) or {}
+        if not kind.startswith("Load"):
+            continue
+        name = next((inputs[k] for k in ("image", "file", "video", "audio") if isinstance(inputs.get(k), str)), None)
+        if not name:
+            continue
+        clean = re.sub(r"\s*\[(input|output|temp)\]$", "", name)
+        path = Path(input_dir) / clean if input_dir else None
+        files.append({"node": nid, "node_type": kind, "title": title(nid), "file": clean,
+                      "roles": roles.get(nid) or [{"role": "input (consumer not traced)"}],
+                      "path": str(path) if path else None, "exists": bool(path and path.is_file())})
+    names = " ".join(model["file"].lower() for model in models)
+    family = "MiniMax H3" if "minimax" in names else "LTX" if "ltx" in names else "unknown"
+    return {"found": True, "model_family": family, "seeds": sorted(set(seeds)), "models": models, "prompts": texts,
+            "transformer": next((m["file"] for m in models if m["input"] in ("unet_name", "ckpt_name")), None),
+            "parameters": parameters, "inputs": files, "save_prefix": prefixes[0] if prefixes else None}
+
+
+def image_generator(api: dict, object_info: dict) -> str | None:
+    """The node that makes the picture in an image workflow: the one feeding the save node's images."""
+    for item in api.values():
+        inputs = item.get("inputs") or {}
+        if str(item.get("class_type", "")).startswith("Save") and is_link(inputs.get("images")):
+            source = str(inputs["images"][0])
+            if isinstance((api.get(source, {}).get("inputs") or {}).get("prompt"), (str, list)):
+                return source
+    return None
+
+
+def set_image_request(api: dict, generator: str, text: str, images: list[str], seed: int, aspect: str | None,
+                      prefix: str) -> dict:
+    """Fill an image workflow's API prompt: prompt text, reference images, seed, aspect ratio and save folder."""
+    new = copy.deepcopy(api)
+    inputs = new[generator]["inputs"]
+    owner = compose._literal_owner(new, generator, "prompt")
+    if owner is None:
+        raise compose.ComposeError("The image workflow's prompt is not a plain text input")
+    new[owner[0]]["inputs"][owner[1]] = text
+    for node_id, key in compose.seed_slots(new) or []:
+        new[node_id]["inputs"][key] = seed
+    if aspect and isinstance(inputs.get("aspect_ratio"), str):
+        inputs["aspect_ratio"] = aspect
+    inputs.pop("images", None)
+    for index, name in enumerate(images):
+        new[f"director_image_{index + 1}"] = {"class_type": "LoadImage", "_meta": {"title": f"Director · image {index + 1}"},
+                                         "inputs": {"image": name}}
+    if len(images) == 1:
+        inputs["images"] = ["director_image_1", 0]
+    elif images:
+        new["director_images"] = {"class_type": "BatchImagesNode", "_meta": {"title": "Director · references"},
+                             "inputs": {f"images.image{i}": [f"director_image_{i + 1}", 0] for i in range(len(images))}}
+        inputs["images"] = ["director_images", 0]
+    saved = False
+    for item in new.values():
+        if isinstance((item.get("inputs") or {}).get("filename_prefix"), str):
+            item["inputs"]["filename_prefix"] = prefix
+            saved = True
+    if not saved:
+        raise compose.ComposeError("The image workflow has no save node")
+    # loaders the workflow came with are no longer read by anything
+    while True:
+        used = {str(v[0]) for item in new.values() for v in (item.get("inputs") or {}).values() if is_link(v)}
+        unused = [k for k, item in new.items() if str(item.get("class_type", "")).startswith(("Load", "BatchImages"))
+                  and k not in used and not k.startswith("director_image")]
+        if not unused:
+            return new
+        for node_id in unused:
+            del new[node_id]
+
+
+class Pipeline:
+    def __init__(self, cfg, comfy, choices: dict | None = None):
+        self.cfg, self.comfy = cfg, comfy
+        self.dir = Path(cfg["workflows_dir"])
+        self.choices = dict(choices or {})
+        self._cache: dict[str, tuple] = {}
+
+    # ------------------------------------------------------------------ files
+    def files(self) -> list[str]:
+        if not self.dir.is_dir():
+            return []
+        return sorted((p.name for p in self.dir.glob("*.json")), key=str.lower)
+
+    def _object_info(self):
+        try:
+            return self.comfy.object_info()
+        except Exception:
+            return None
+
+    def load(self, name: str) -> dict:
+        """Converted workflow with everything the checks and the composer need, cached by file time."""
+        path = self.dir / name
+        stat = path.stat()
+        info = self._object_info()
+        key = (stat.st_mtime_ns, stat.st_size, id(info))
+        cached = self._cache.get(name)
+        if cached and cached[0] == key:
+            return cached[1]
+        workflow = json.loads(path.read_text(encoding="utf-8-sig"))
+        if info is None:
+            raise ConverterError("ComfyUI's node list is not available yet")
+        converter = Converter(workflow, info)
+        api = converter.convert()
+        generation = parse_api(api, self.cfg.get("comfy_input_dir"))
+        result = {"file": name, "workflow": workflow, "api": api, "unknown": dict(converter.unknown),
+                  "generation": generation, "describe": compose.describe(api, generation),
+                  "generator": image_generator(api, info),
+                  "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds")}
+        self._cache[name] = (key, result)
+        return result
+
+    def kind_of(self, name: str) -> str | None:
+        """image, first_last, first, pictures or fixed; None when the file cannot be read."""
+        try:
+            loaded = self.load(name)
+        except (OSError, ValueError, ConverterError, KeyError):
+            return None
+        if loaded["generator"] and not any("Video" in str(n.get("class_type")) for n in loaded["api"].values()):
+            return "image"
+        return loaded["describe"]["kind"]
+
+    def chosen(self, role: str) -> str | None:
+        """The file the project chose for a role, or the newest file that fits it."""
+        name = self.choices.get(role)
+        if name and (self.dir / name).is_file():
+            return name
+        fitting = self.fitting(role)
+        return max(fitting, key=lambda n: (self.dir / n).stat().st_mtime, default=None)
+
+    def family_of(self, name: str) -> str | None:
+        try:
+            return self.load(name)["generation"]["model_family"]
+        except (OSError, ValueError, ConverterError, KeyError):
+            return None
+
+    def fitting(self, role: str) -> list[str]:
+        """Workflow files that suit a job: the right kind and, for video, the right model."""
+        spec = ROLES[role]
+        return [n for n in self.files() if self.kind_of(n) == spec["kind"]
+                and (spec["family"] is None or self.family_of(n) == spec["family"])]
+
+    # ------------------------------------------------------------------ health
+    def check(self, role: str) -> dict:
+        spec = ROLES[role]
+        name = self.choices.get(role)
+        chosen_by = "you" if name else "Director (newest file that fits)"
+        if name and not (self.dir / name).is_file():
+            return self._report(role, name, chosen_by, [("error", f"The workflow file {name} is no longer in ComfyUI's "
+                                                         "workflows folder.", "Save it again in ComfyUI, or choose another file here.")])
+        name = name or self.chosen(role)
+        if not name:
+            return self._report(role, None, chosen_by, [("error", f"No workflow for \"{spec['label']}\" was found.",
+                                                         "Save a workflow for it in ComfyUI, then choose it here.")])
+        info = self._object_info()
+        if info is None:
+            return self._report(role, name, chosen_by, [("unknown", "ComfyUI is not running, so the workflow cannot be checked.",
+                                                         "Start ComfyUI.")])
+        try:
+            loaded = self.load(name)
+        except (ValueError, ConverterError, KeyError) as error:
+            return self._report(role, name, chosen_by, [("error", f"The workflow could not be read: {error}",
+                                                         "Open it in ComfyUI and save it again.")])
+        api, problems = loaded["api"], []
+
+        def label(node_id):
+            item = api.get(node_id, {})
+            return f"{(item.get('_meta') or {}).get('title') or item.get('class_type')} (node {node_id})"
+
+        # ComfyUI runs only what leads to an output node. A helper left unconnected beside the graph is not a fault.
+        outputs = [k for k, item in api.items() if (info.get(item["class_type"]) or {}).get("output_node")
+                   or str(item["class_type"]).startswith("Save")]
+        used, stack = set(), list(outputs)
+        while stack:
+            node_id = stack.pop()
+            if node_id in used or node_id not in api:
+                continue
+            used.add(node_id)
+            stack += [str(v[0]) for v in (api[node_id].get("inputs") or {}).values() if is_link(v)]
+        if not outputs:
+            used = set(api)
+        for node_id, kind in sorted(loaded["unknown"].items()):
+            if node_id not in used:
+                continue
+            problems.append(("error", f"The node type {kind} is not installed in ComfyUI ({label(node_id)}).",
+                             "Install the missing node pack in ComfyUI, or replace the node."))
+        for node_id, item in api.items():
+            spec_in = (info.get(item["class_type"]) or {}).get("input") or {}
+            if node_id not in used or (str(item["class_type"]).startswith("Load") and "Image" in item["class_type"]):
+                continue
+            for key, value in (item.get("inputs") or {}).items():
+                if not isinstance(value, str) or not MODEL_FILE.search(value):
+                    continue
+                entry = (spec_in.get("required") or {}).get(key) or (spec_in.get("optional") or {}).get(key)
+                options = None
+                if isinstance(entry, (list, tuple)) and entry:
+                    if isinstance(entry[0], list):
+                        options = entry[0]
+                    elif len(entry) > 1 and isinstance(entry[1], dict) and isinstance(entry[1].get("options"), list):
+                        options = entry[1]["options"]
+                if options is not None and value not in options and value.replace("/", "\\") not in options \
+                        and value.replace("\\", "/") not in options:
+                    problems.append(("error", f"The model file {value} is not in ComfyUI's models folder ({label(node_id)}).",
+                                     "Download the model, or choose an installed one in that node."))
+        for node_id, kind, name_in in missing_required(api, info):
+            if node_id not in used:
+                continue
+            problems.append(("error", f"The input '{name_in}' of {label(node_id)} is not connected.",
+                             "Connect it in ComfyUI. A muted or bypassed node upstream also causes this."))
+        for node_id, key, missing in dangling_links(api):
+            if node_id not in used:
+                continue
+            problems.append(("error", f"The input '{key}' of {label(node_id)} points at a node that is muted or removed.",
+                             "Reconnect it or unmute the node it came from."))
+        describe = loaded["describe"]
+        saves = [n for n in api.values() if isinstance((n.get("inputs") or {}).get("filename_prefix"), str)]
+        if not saves:
+            problems.append(("error", "No save node is active, so nothing would be written.",
+                             "Add or unmute the Save node at the end of the workflow."))
+        if not describe["prompt_node"]:
+            problems.append(("error", "Director cannot find a text prompt that reaches the model.",
+                             "Connect a text prompt to the positive conditioning or to the generator's prompt input."))
+        if not compose.seed_slots(api):
+            problems.append(("warning", "No seed input was found, so every take would use the workflow's own randomness.",
+                             "Connect a seed (noise) node if you want Director to vary takes."))
+        kind = self.kind_of(name)
+        if spec["kind"] == "image":
+            if not loaded["generator"]:
+                problems.append(("error", "The save node is not fed by an image generator with a prompt input.",
+                                 "Connect the image generator's output to the Save Image node."))
+        elif kind != spec["kind"]:
+            wanted = {"first_last": "a first-frame image at frame 0 and a last-frame image at the final frame, each from an "
+                                    "image loader into a guide node or the model's first and last frame inputs",
+                      "first": "one first-frame image from an image loader into a guide node at frame 0 or the model's "
+                               "first-frame input, and no last frame",
+                      "pictures": "at least one reference picture from an image loader into the model's reference inputs"}
+            problems.append(("error", f"This workflow does not have what {spec['label']} needs: {wanted[spec['kind']]}.",
+                             "Rewire it in ComfyUI, or choose a different workflow for this job here."))
+        if spec["family"] and kind == spec["kind"] and loaded["generation"]["model_family"] != spec["family"]:
+            problems.append(("error", f"This workflow runs {loaded['generation']['model_family']} models, not {spec['family']}.",
+                             "Choose a workflow of the right model for this job here."))
+        if spec["kind"] != "image" and describe["duration"] is None and kind == spec["kind"]:
+            problems.append(("warning", "No setting titled 'Duration' was found, so Director cannot change the length of a take.",
+                             "Title the duration input node 'Duration' if you want to set it from Director."))
+        report = self._report(role, name, chosen_by, problems)
+        paid = sorted({n["class_type"] for n in api.values() if (info.get(n["class_type"]) or {}).get("api_node")})
+        report.update(family=loaded["generation"]["model_family"], nodes=len(api), modified=loaded["modified"],
+                      paid=paid, models=sorted({m["file"] for m in loaded["generation"]["models"]}),
+                      duration=describe["duration"], wires=self._wires(loaded, spec["kind"]))
+        return report
+
+    @staticmethod
+    def _wires(loaded: dict, kind: str) -> list[dict]:
+        describe = loaded["describe"]
+        slots = {s["slot"] for s in describe["slots"]}
+        api = loaded["api"]
+        wires = [{"name": "Prompt", "ok": bool(describe["prompt_node"])},
+                 {"name": "Seed", "ok": bool(compose.seed_slots(api))},
+                 {"name": "Save", "ok": any(isinstance((n.get("inputs") or {}).get("filename_prefix"), str) for n in api.values())}]
+        if kind == "first_last":
+            wires += [{"name": "First frame", "ok": "first" in slots}, {"name": "Last frame", "ok": "last" in slots},
+                      {"name": "Duration", "ok": describe["duration"] is not None}]
+        elif kind == "first":
+            wires += [{"name": "First frame", "ok": "first" in slots}, {"name": "Duration", "ok": describe["duration"] is not None}]
+        elif kind == "pictures":
+            wires += [{"name": "Reference pictures", "ok": any(s.startswith("picture") for s in slots)},
+                      {"name": "Duration", "ok": describe["duration"] is not None}]
+        else:
+            wires += [{"name": "Image generator", "ok": bool(loaded["generator"])}]
+        return wires
+
+    def _report(self, role, name, chosen_by, problems) -> dict:
+        levels = {level for level, _, _ in problems}
+        status = "error" if "error" in levels else "unknown" if "unknown" in levels else "warning" if levels else "ok"
+        return {"role": role, "label": ROLES[role]["label"], "what": ROLES[role]["what"], "file": name,
+                "kind": ROLES[role]["kind"], "family": ROLES[role]["family"],
+                "chosen_by": chosen_by, "status": status,
+                "problems": [{"level": level, "text": text, "fix": fix} for level, text, fix in problems]}
+
+    def health(self) -> list[dict]:
+        return [self.check(role) for role in ROLES]
+
+    def require(self, role: str) -> dict:
+        """The loaded workflow for a role, or a BlockedError that says what to fix in ComfyUI."""
+        from workflows import BlockedError
+        report = self.check(role)
+        blocking = [p for p in report["problems"] if p["level"] in ("error", "unknown")]
+        if blocking:
+            first = blocking[0]
+            more = f" (and {len(blocking) - 1} more; see Setup)" if len(blocking) > 1 else ""
+            raise BlockedError(f"The {report['label']} workflow {report['file'] or ''} has a problem: {first['text']} "
+                               f"{first['fix']}{more}")
+        return self.load(report["file"])

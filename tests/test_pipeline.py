@@ -1,0 +1,249 @@
+"""Workflow health and projects: what Director checks before it generates, and how projects are kept apart.
+Nothing is generated and ComfyUI is not contacted.
+
+    .venv/Scripts/python.exe tests/test_pipeline.py
+"""
+import copy
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP / "server"))
+
+import compose  # noqa: E402
+import pipeline  # noqa: E402
+import prompting  # noqa: E402
+import takes  # noqa: E402
+from config import Config  # noqa: E402
+from projects import Projects  # noqa: E402
+from workflows import BlockedError  # noqa: E402
+
+IMAGE_API = {
+    "35": {"class_type": "GeminiImage2Node", "inputs": {"prompt": "old text", "model": "gemini", "seed": 1,
+                                                        "aspect_ratio": "16:9", "images": ["36", 0]}},
+    "11": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+    "12": {"class_type": "LoadImage", "inputs": {"image": "b.png"}},
+    "36": {"class_type": "BatchImagesNode", "inputs": {"images.image0": ["11", 0], "images.image1": ["12", 0]}},
+    "30": {"class_type": "SaveImage", "inputs": {"filename_prefix": "old", "images": ["35", 0]}},
+}
+INFO = {
+    "GeminiImage2Node": {"api_node": True, "input": {"required": {"prompt": ["STRING", {}], "model": [["gemini"], {}],
+                                                                  "seed": ["INT", {}], "aspect_ratio": [["16:9", "9:16"], {}]}}},
+    "LoadImage": {"input": {"required": {"image": [["a.png", "b.png"], {}]}}},
+    "BatchImagesNode": {"input": {"required": {}}},
+    "SaveImage": {"input": {"required": {"images": ["IMAGE", {}], "filename_prefix": ["STRING", {}]}}},
+    "CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["installed.safetensors"], {}]}}},
+}
+
+
+class Comfy:
+    def __init__(self, info=INFO):
+        self.info = info
+
+    def object_info(self):
+        if self.info is None:
+            raise RuntimeError("offline")
+        return self.info
+
+
+class Flows(pipeline.Pipeline):
+    """A pipeline whose workflow files hold an API prompt directly, so no ComfyUI node list is needed to convert."""
+
+    def load(self, name):
+        api = json.loads((self.dir / name).read_text(encoding="utf-8"))
+        generation = pipeline.parse_api(api)
+        return {"file": name, "workflow": {"nodes": []}, "api": api, "unknown": {k: v["class_type"] for k, v in api.items()
+                                                                              if v["class_type"] not in self.comfy.info},
+                "generation": generation, "describe": compose.describe(api, generation),
+                "generator": pipeline.image_generator(api, self.comfy.info), "modified": "2026-01-01T00:00:00"}
+
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.dir = Path(self.temp.name)
+
+    def flows(self, files: dict, choices=None, info=INFO):
+        for name, api in files.items():
+            (self.dir / name).write_text(json.dumps(api), encoding="utf-8")
+        return Flows({"workflows_dir": str(self.dir)}, Comfy(info), choices)
+
+    def test_image_request_sets_only_text_images_seed_aspect_and_folder(self):
+        new = pipeline.set_image_request(IMAGE_API, "35", "a new picture", ["one.png", "two.png"], 77, "9:16", "Proj/assets/x")
+        node = new["35"]["inputs"]
+        self.assertEqual((node["prompt"], node["seed"], node["aspect_ratio"], node["model"]), ("a new picture", 77, "9:16", "gemini"))
+        self.assertEqual(new["30"]["inputs"]["filename_prefix"], "Proj/assets/x")
+        loaded = sorted(n["inputs"]["image"] for n in new.values() if n["class_type"] == "LoadImage")
+        self.assertEqual(loaded, ["one.png", "two.png"])           # the workflow's own example images are gone
+        self.assertNotIn("36", new)
+        self.assertEqual(IMAGE_API["35"]["inputs"]["prompt"], "old text")  # the source is not changed
+
+    def test_image_request_without_references_has_no_image_input(self):
+        new = pipeline.set_image_request(IMAGE_API, "35", "text only", [], 5, None, "p")
+        self.assertNotIn("images", new["35"]["inputs"])
+        self.assertFalse([n for n in new.values() if n["class_type"] in ("LoadImage", "BatchImagesNode")])
+        one = pipeline.set_image_request(IMAGE_API, "35", "one", ["x.png"], 5, None, "p")
+        self.assertEqual(one["35"]["inputs"]["images"], ["director_image_1", 0])
+
+    def test_healthy_image_workflow_is_ready_and_marked_paid(self):
+        report = self.flows({"image.json": IMAGE_API}).check("image")
+        self.assertEqual((report["status"], report["file"], report["problems"]), ("ok", "image.json", []))
+        self.assertEqual(report["paid"], ["GeminiImage2Node"])
+        self.assertTrue(all(wire["ok"] for wire in report["wires"]))
+
+    def test_missing_node_model_wire_and_save_are_reported_with_a_fix(self):
+        broken = copy.deepcopy(IMAGE_API)
+        broken["40"] = {"class_type": "NotInstalledNode", "inputs": {}}
+        broken["41"] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "gone.safetensors"}}
+        broken["35"]["inputs"].update(extra=["40", 0], model_in=["41", 0])
+        broken["35"]["inputs"]["images"] = ["99", 0]              # points at a muted node
+        flows = self.flows({"image.json": broken}, {"image": "image.json"})
+        report = flows.check("image")
+        text = " ".join(p["text"] for p in report["problems"])
+        self.assertEqual(report["status"], "error")
+        for expected in ("NotInstalledNode is not installed", "gone.safetensors is not in ComfyUI's models folder",
+                         "muted or removed"):
+            self.assertIn(expected, text)
+        self.assertTrue(all(p["fix"] for p in report["problems"]))
+        with self.assertRaises(BlockedError) as raised:
+            flows.require("image")
+        self.assertIn("has a problem", str(raised.exception))
+        unplugged = copy.deepcopy(IMAGE_API)
+        unplugged["30"]["inputs"].pop("images")                   # save node unplugged
+        self.assertIn("'images' of SaveImage", " ".join(
+            p["text"] for p in self.flows({"cut.json": unplugged}, {"image": "cut.json"}).check("image")["problems"]))
+
+    def test_a_helper_that_leads_nowhere_is_not_a_fault(self):
+        spare = copy.deepcopy(IMAGE_API)
+        spare["50"] = {"class_type": "SaveImage", "inputs": {}}   # would be a fault if it mattered...
+        spare["50"]["class_type"] = "CheckpointLoaderSimple"      # ...but nothing reads this loader
+        spare["50"]["inputs"] = {"ckpt_name": "gone.safetensors"}
+        spare["51"] = {"class_type": "NotInstalledNode", "inputs": {}}
+        report = self.flows({"image.json": spare}, {"image": "image.json"}).check("image")
+        self.assertEqual((report["status"], report["problems"]), ("ok", []))
+
+    def test_video_jobs_are_told_apart_by_model_and_kind(self):
+        self.assertEqual(pipeline.VIDEO_ROLES, ["video_ltx", "video_ltx_first", "video_minimax", "video_minimax_first_last",
+                                                "video_minimax_first"])
+        self.assertEqual({pipeline.ROLES[r]["kind"] for r in pipeline.VIDEO_ROLES}, {"first_last", "first", "pictures"})
+        every = {role: True for role in pipeline.VIDEO_ROLES}
+        self.assertEqual(pipeline.recommend(True, True, 0, None, every)["role"], "video_ltx")
+        self.assertEqual(pipeline.recommend(True, True, 0, "MiniMax", every)["role"], "video_minimax_first_last")
+        self.assertEqual(pipeline.recommend(True, False, 0, None, every)["role"], "video_ltx_first")
+        self.assertEqual(pipeline.recommend(True, False, 0, "MiniMax", every)["role"], "video_minimax_first")
+        pictures = pipeline.recommend(False, False, 3, "LTX", every)
+        self.assertEqual(pictures["role"], "video_minimax")
+        self.assertIn("LTX takes no reference pictures", pictures["why"])
+        self.assertEqual(pipeline.recommend(True, False, 2, None, every)["role"], "video_minimax")   # refs and no frame pair
+        self.assertEqual(pipeline.recommend(False, False, 0, None, every)["role"], None)
+        fallback = pipeline.recommend(True, True, 0, "MiniMax", {"video_ltx": True})
+        self.assertEqual((fallback["role"], fallback["fallback"]), ("video_ltx", True))
+        self.assertIn("offered instead", fallback["why"])
+
+    def test_first_and_last_frame_inputs_of_image_to_video_nodes_are_found(self):
+        api = {"1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+               "2": {"class_type": "LoadImage", "inputs": {"image": "b.png"}},
+               "3": {"class_type": "SomeImageToVideo", "inputs": {"prompt": "x", "first_frame": ["1", 0], "last_frame": ["2", 0]}},
+               "4": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "v", "video": ["3", 0]}}}
+        both = compose.describe(api, pipeline.parse_api(api))
+        self.assertEqual((both["kind"], [s["slot"] for s in both["slots"]]), ("first_last", ["first", "last"]))
+        api["3"]["inputs"].pop("last_frame")
+        self.assertEqual(compose.describe(api, pipeline.parse_api(api))["kind"], "first")
+        inplace = {"1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+                   "2": {"class_type": "ResizeNode", "inputs": {"input": ["1", 0]}},
+                   "3": {"class_type": "LTXVImgToVideoInplace", "inputs": {"image": ["2", 0], "strength": 1}}}
+        self.assertEqual(compose.describe(inplace, pipeline.parse_api(inplace))["kind"], "first")
+
+    def test_no_workflow_missing_file_and_comfy_offline(self):
+        self.assertEqual(self.flows({}).check("image")["status"], "error")
+        gone = self.flows({}, {"image": "deleted.json"}).check("image")
+        self.assertIn("no longer in ComfyUI's workflows folder", gone["problems"][0]["text"])
+        offline = self.flows({"image.json": IMAGE_API}, {"image": "image.json"}, info=None).check("image")
+        self.assertEqual(offline["status"], "unknown")
+
+    def test_wrong_kind_of_workflow_for_a_video_job_is_an_error(self):
+        report = self.flows({"image.json": IMAGE_API}, {"video_ltx": "image.json"}).check("video_ltx")
+        self.assertEqual(report["status"], "error")
+        self.assertIn("first-frame image", " ".join(p["text"] for p in report["problems"]))
+
+
+class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        base = Config({"project_root": str(self.root / "first"), "data_dir": str(self.root / "data"), "inbox_exclude": ["video/archive"],
+                       "approved_video_dir": str(self.root / "first/approved"), "take_reviews_dir": "x", "output_prefix": "legacy/{nn}"})
+        self.projects = Projects(base, self.root / "data", {
+            "id": "first", "name": "First", "root": str(self.root / "first"), "blurb": 'the film "First"',
+            "data_dir": str(self.root / "data"), "output_prefix": "First", "inbox_roots": None, "inbox_exclude": ["video/archive"],
+            "approved_video_dir": str(self.root / "first/approved"), "aliases": {"Tom": ["tom"]}, "workflows": {}})
+
+    def test_new_project_gets_its_own_folders_and_empty_library(self):
+        project = self.projects.add("Night Ferry", str(self.root / "ferry"), "")
+        folder = self.root / "ferry"
+        self.assertEqual((project["id"], project["output_prefix"], project["inbox_roots"]), ("night_ferry", "Night_Ferry", ["Night_Ferry"]))
+        self.assertTrue((folder / "reference_images/characters").is_dir() and (folder / "shot_plans").is_dir())
+        library = json.loads((folder / "reference_images/REFERENCE_LIBRARY.json").read_text(encoding="utf-8"))
+        self.assertEqual(library["characters"], {})
+        self.assertEqual(self.projects.current()["id"], "night_ferry")
+        cfg = self.projects.cfg_for(project)
+        self.assertEqual((cfg["take_prefix"], cfg["project_blurb"]), ("Night_Ferry", 'the project "Night Ferry"'))
+        self.assertEqual(Path(cfg["data_dir"]), folder / ".director")
+        self.assertEqual(cfg["output_prefix"], "legacy/{nn}")      # the old board's setting is left alone
+
+    def test_projects_do_not_see_each_others_output(self):
+        ferry = self.projects.add("Night Ferry", str(self.root / "ferry"))
+        first = self.projects.get("first")
+        self.assertIn("Night_Ferry", self.projects.cfg_for(first)["inbox_exclude"])
+        output = self.root / "output"
+        for rel in ("First/shots/a/take_00001_.mp4", "Night_Ferry/shots/b/take_00001_.mp4", "video/old_00001_.mp4"):
+            (output / rel).parent.mkdir(parents=True, exist_ok=True)
+            (output / rel).write_bytes(rel.encode())
+            os.utime(output / rel, (time.time() - 60, time.time() - 60))  # files newer than 5 s count as still being written
+
+        def seen(project):
+            cfg = self.projects.cfg_for(project)
+            cfg.update(comfy_output_dir=str(output), take_review_tool="none", take_reviews_dir=str(self.root / project["id"] / "r"))
+            inbox = takes.TakeInbox(cfg, Path(cfg["data_dir"]))
+            inbox.scan()
+            return sorted(record["rel"] for record in inbox.db.data["takes"].values())
+
+        self.assertEqual(seen(ferry), ["Night_Ferry/shots/b/take_00001_.mp4"])
+        self.assertEqual(seen(first), ["First/shots/a/take_00001_.mp4", "video/old_00001_.mp4"])
+
+    def test_switch_remove_and_bad_input(self):
+        self.projects.add("Night Ferry", str(self.root / "ferry"))
+        self.assertEqual(self.projects.switch("first")["name"], "First")
+        with self.assertRaises(ValueError):
+            self.projects.add("", str(self.root / "x"))
+        with self.assertRaises(ValueError):
+            self.projects.add("Relative", "films/relative")
+        self.projects.remove("first")                              # off the list; the folder is not touched
+        self.assertEqual(self.projects.current()["id"], "night_ferry")
+        with self.assertRaises(ValueError):
+            self.projects.remove("night_ferry")                    # the last project stays
+        reopened = Projects(self.projects.base, self.root / "data", {"id": "ignored"})
+        self.assertEqual([p["id"] for p in reopened.list()], ["night_ferry"])
+
+    def test_labels_and_aliases_follow_the_project(self):
+        self.assertEqual(takes.clean_label("Night_Ferry/shots/Deck/LTX_00003_", "Night_Ferry"), takes.clean_label("Director/shots/Deck/LTX_00003_"))
+        generation = {"inputs": []}
+        self.assertEqual(takes.expected_characters(generation, "Mara walks in", ["Mara", "Tom"], {"Mara": ("mara",)}), ["Mara"])
+
+    def test_a_project_without_skills_uses_the_skills_shipped_with_director(self):
+        other = self.root / "other"
+        other.mkdir()
+        files = [e["file"] for e in prompting.load_guidance(other, "LTX", shared_root=APP)]
+        self.assertEqual(len(files), 3)
+        self.assertTrue(files[0].endswith("video-prompting/SKILL.md"))
+
+
+if __name__ == "__main__":
+    unittest.main()

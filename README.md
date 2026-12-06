@@ -1,0 +1,138 @@
+# Director
+
+Director is a local app for making films, trailers and shorts with AI video models. It runs on your computer, in your browser, next to [ComfyUI](https://www.comfy.org). You bring the idea; Director takes it from a few sentences to a script, a shot list, the pictures each shot needs, generated takes, and a sequence of approved takes.
+
+An AI assistant, Claude Code or Codex, works inside Director with you: it challenges your story, checks that shots will cut together, writes prompts for each video model, compares takes with their prompts, translates the whole app into your language, and sets Director up on your computer. **You remain the only one who approves anything**: a plan, a picture, a take.
+
+## What it does
+
+- **Story.** Start from an idea. Bring your own script and shot split, or develop them with the assistant. The idea and the split are challenged against screenwriting practice (`planning-script`), every cut between two shots is checked (`stitching-shots`), and a fresh reader reviews the finished plan for grip and surprise (`story-review`). Everything stays editable: the whole story and every single shot.
+- **Shots.** Each shot goes through four steps: plan it (a short interview), get its assets ready (characters, places, props, first and last frames, generated or imported into a shared library), generate takes, and pick the final take.
+- **Workflows per shot.** Every shot can use a different ComfyUI workflow and model: LTX from a first and last frame, LTX from a first frame, MiniMax H3 from reference pictures, from a first and last frame, or from a first frame. Director recommends one from the shot's plan and the pictures it has; you can always choose another. A shot's setup (workflow, prompt, images, length, number of takes) is saved with the shot.
+- **Queue.** Queue takes for one shot, or tick several shots and queue them together, each with its own setup. Jobs run through ComfyUI one after another while you keep working.
+- **Take review.** Finished takes are measured (cuts, frozen or soft spans, flicker, faces against character sheets) and can be compared with their prompt beat by beat. These are observations to help you choose, never a verdict.
+- **Projects.** Any number of projects, each with its own folder, story, library and takes.
+- **Twenty languages.** Switch the working language at any time; the assistant translates the entire app and your project's texts in one go, with visible progress. Prompts are sent to the models in English.
+- **Your ComfyUI, your account.** Director sends every job through your open ComfyUI window. It holds no API keys and never changes or deletes your workflows or your output.
+
+## Requirements in short
+
+- Windows 10 or 11 (tested). macOS and Linux scripts are included but were not tested end to end.
+- Python 3.11 or newer.
+- Claude Code or Codex, installed and signed in. Director does not open without one.
+- ComfyUI, running. For local video an NVIDIA graphics card (tested with 16 GB of video memory) and the model files; for paid image models a ComfyUI account with credits.
+
+The full list, with every dependency, folder, setting and optional variable, is in [REQUIREMENTS.md](REQUIREMENTS.md).
+
+## Install
+
+1. Install Python, an assistant and ComfyUI if you do not have them (links in [REQUIREMENTS.md](REQUIREMENTS.md)). Start ComfyUI.
+2. Get Director:
+
+   ```
+   git clone https://github.com/stgreenrecords/director-app-with-ai-and-comfyui.git
+   ```
+
+   or download the repository as a ZIP and unpack it.
+3. Run the installer in Director's folder:
+   - **Windows:** double-click `install.bat`.
+   - **macOS, Linux:** `./install.sh`
+
+   It creates Director's own Python environment in the folder, installs the libraries and starts Director. Nothing outside the folder is changed.
+
+Later, start Director with `start.bat` (Windows) or `./start.sh`. It opens at http://127.0.0.1:8777.
+
+## First start: the guided setup
+
+The first start opens the guided setup instead of the app.
+
+1. **Connect an assistant.** Choose Claude Code or Codex. Director asks it for a first answer to make sure it works. Nothing else starts before this.
+2. **The assistant sets up the rest.** It goes through every requirement, one step at a time, using the `director-onboarding` skill:
+
+   | Step | What happens |
+   |---|---|
+   | Computer and graphics card | Reads system, memory, disk and graphics card |
+   | Python and libraries | Checks the environment, installs anything missing |
+   | Environment, paths, launcher | Checks the settings file, the launchers, the assistant's program |
+   | ComfyUI | Checks that ComfyUI answers; asks you to start it if not |
+   | ComfyUI's folders | Reads them from ComfyUI and writes them into Director's settings |
+   | Director bridge | Copies the extension into ComfyUI; asks you to restart ComfyUI once |
+   | ComfyUI account | Asks whether you are signed in (for paid image models) |
+   | Workflows | Copies the six workflows into ComfyUI and checks nodes and models |
+   | Face models | Offers a 37 MB download for comparing faces in takes |
+   | First project | Asks for a name and a folder |
+   | Working language | Asks which language you want |
+   | Shortcut | Offers a desktop shortcut (Windows) |
+
+   The page lists every step with its result, shows what is happening now and what is left, and shows the assistant's questions with buttons to answer. The assistant changes things only through a fixed set of actions (install libraries, save a setting, copy the bridge, copy the workflows, download the face models, create the project, save the language, create the shortcut); everything else it can only look at.
+3. **Restart and open.** One click restarts Director with its new settings and opens it.
+
+Steps that cannot be finished right away (for example model downloads, or restarting ComfyUI) are marked "left for later" with exact instructions. The Setup page inside Director shows the same checks at any time, and "Run the guided setup again" repeats the setup.
+
+## Working with Director
+
+1. **Story** page: write the idea, choose how to develop it, have it challenged, write or generate the script and the shot split, answer the points raised, run the story review, then create the shots.
+2. **Sequence** page: your shots in film order. Open a shot: Plan, Assets, Takes, Final.
+3. In **Takes**, press Generate: Director shows the recommended workflow for the shot and why. Choose another if you prefer, write the prompt or let the assistant write it for that model, set length and number of takes, then "Queue takes" or "Save setup".
+4. **Queue shots…** on the Sequence page queues several shots at once, each with its saved setup.
+5. Review the takes, mark the ones you like, approve the final take. "Play approved takes" plays the film so far.
+
+The **Setup** page shows the project, the connection to ComfyUI, and for each job which workflow is used and whether it is ready.
+
+## Workflows
+
+Six workflows ship with Director and are installed into ComfyUI by the setup: see [workflows/README.md](workflows/README.md). You can change them in ComfyUI or use your own; choose them per job on the Setup page.
+
+## Skills
+
+The assistant's working methods are plain Markdown files in `skills/`. Director puts them into the assistant's instructions when the task calls for them.
+
+| Skill | Used when |
+|---|---|
+| `director-onboarding` | The guided setup |
+| `planning-script` | The idea and the shot split are challenged |
+| `stitching-shots` | A split is proposed or challenged, and every time a prompt is written for a shot |
+| `story-review` | The finished plan is reviewed by a fresh reader, in a new session |
+| `video-prompting` | A prompt is written or diagnosed for LTX or MiniMax H3 |
+
+A project can override a skill by keeping its own copy at `.claude/skills/<name>/` or `.agents/skills/<name>/` inside the project's folder.
+
+The story skills were written from well-known books on screenwriting, editing and directing, in our own words, with the sources named in each skill.
+
+## Dark material
+
+Director is a professional film tool. Horror, violence, crime, grief and difficult relationships are ordinary material for films, and the assistant is told to treat them as craft: no softening and no moralising. Each assistant still applies its own usage policies; when one declines a specific line, Director asks it to name that line so you can write it yourself.
+
+## Privacy
+
+- Director runs on your computer and listens only on `127.0.0.1`.
+- It stores no passwords, keys or tokens. The assistant and ComfyUI use their own sign-ins.
+- What you write (idea, script, prompts) is sent to the assistant you connected when you ask it to work on it, and prompts and images are sent to a model provider when you generate with a paid image model. Local video generation stays on your computer.
+
+## Tests
+
+```
+.venv\Scripts\python.exe tests\test_onboarding.py
+```
+
+Each file in `tests/` runs on its own, without ComfyUI or an assistant.
+
+## Layout
+
+| Folder | What |
+|---|---|
+| `server/` | The local server (Python, FastAPI) |
+| `web/` | The pages (plain JavaScript) |
+| `bridge/` | The ComfyUI extension |
+| `workflows/` | The six shipped workflows |
+| `skills/` | The assistant's skills |
+| `tools/` | The take review tool |
+| `defaults/` | The shot-planning question list |
+| `tests/` | Tests |
+
+## Status and limits
+
+- Tested on Windows 11 with ComfyUI Desktop 0.47, an NVIDIA card with 16 GB, and Claude Code. Codex uses the same interface but was tested less. macOS and Linux were not tested.
+- The guided setup was tested from a fresh copy through all steps. The bridge connects only after ComfyUI is restarted.
+- Right-to-left languages are translated, but the layout was not checked for them.
+- The packaged workflows follow ComfyUI's official templates; when ComfyUI or a model changes its nodes, update ComfyUI and check the Setup page.

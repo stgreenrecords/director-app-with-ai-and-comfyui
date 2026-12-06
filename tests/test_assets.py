@@ -1,0 +1,222 @@
+"""Shot assets: needs from the plan, the Nano Banana request, candidates, and filing in the library. Nothing is generated.
+
+    .venv/Scripts/python.exe tests/test_assets.py
+"""
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP / "server"))
+
+import assets  # noqa: E402
+import images  # noqa: E402
+import plans  # noqa: E402
+import takes  # noqa: E402
+from store import JsonFile  # noqa: E402
+
+BANK = APP / "defaults" / "questions.json"
+
+
+class Director:
+    def __init__(self, data_dir):
+        self.jobs = JsonFile(data_dir / "jobs.json", [])
+
+
+def picture(path, colour):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 36), colour).save(path)
+
+
+class AssetTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = self.root = Path(self.temp.name)
+        (root / ".claude/skills/shot-planning/references").mkdir(parents=True)
+        shutil.copyfile(BANK, root / ".claude/skills/shot-planning/references/questions.json")
+        picture(root / "reference_images/characters/Tom.png", (90, 120, 90))
+        picture(root / "reference_images/locations/road/views/front.png", (60, 70, 80))
+        (root / "reference_images/REFERENCE_LIBRARY.json").write_text(json.dumps({
+            "characters": {"Tom": {"path": "reference_images/characters/Tom.png", "status": "provided"}},
+            "locations": {"road": {"name": "Forest road", "views": {
+                "front": {"path": "reference_images/locations/road/views/front.png", "status": "provided"}}}},
+            "props": {}}), encoding="utf-8")
+        self.cfg = {"project_root": str(root), "comfy_output_dir": str(root / "out"), "comfy_input_dir": str(root / "in"),
+                    "take_reviews_dir": str(root / "rev"), "take_review_tool": "x", "approved_video_dir": str(root / "ok"),
+                    "workflows_dir": str(root / "wf"), "comfy_input_subfolder": "director",
+                    "data_dir": str(root / "data")}
+        (root / "out").mkdir()
+        (root / "in").mkdir()
+        self.inbox = takes.TakeInbox(self.cfg, root / "data")
+        self.shelf = images.ImageShelf(self.cfg, root / "data")
+        self.plans = plans.ShotPlans(self.cfg, self.inbox, self.shelf)
+        self.studio = assets.AssetStudio(self.cfg, self.inbox, self.plans, self.shelf, Director(root / "data"))
+        self.shot = self.inbox.add_shot("Tom on the road")["id"]
+        self.plans.save(self.shot, {
+            "summary": {"text": "Tom stands on the road with his back to us and turns."},
+            "characters": {"choice": ["Tom"]}, "wardrobe": {"text": "Sage-green T-shirt."},
+            "location": {"choice": ["Forest road"]}, "angle": {"choice": ["From behind"]},
+            "size": {"choice": ["Medium"]}, "objects": {"text": "*Tom's phone"},
+            "time_light": {"choice": ["Cold overcast daylight"]}}, "LTX")
+
+    def by_id(self):
+        return {n["id"]: n for n in self.studio.needs(self.shot)["needs"]}
+
+    def test_needs_follow_the_plan_with_recipes_and_blocking(self):
+        data = self.studio.needs(self.shot)
+        needs = {n["id"]: n for n in data["needs"]}
+        self.assertEqual(list(needs), ["character:Tom:sheet", "character:Tom:back", "location:road:tom_on_the_road",
+                                       "prop:Tom_s_phone:main", "frame:Tom_on_the_road:first", "frame:Tom_on_the_road:last"])
+        self.assertEqual(needs["character:Tom:sheet"]["status"], "ready")
+        back = needs["character:Tom:back"]
+        self.assertEqual((back["status"], back["refs"], back["aspect"]), ("missing", ["library:characters/Tom.png"], "1:1"))
+        self.assertIn("from directly behind", back["prompt"])
+        view = needs["location:road:tom_on_the_road"]
+        self.assertEqual((view["status"], view["refs"], view["aspect"]), ("missing", ["library:locations/road/views/front.png"], "16:9"))
+        self.assertEqual([o["id"] for o in view["options"]], ["location:road:front"])
+        first = needs["frame:Tom_on_the_road:first"]
+        self.assertEqual(first["status"], "blocked")
+        self.assertIn("Tom · back view", first["waits"])
+        self.assertEqual((data["ready"], data["total"], data["open"]), (1, 6, 5))
+
+    def test_request_for_nano_banana_wires_reference_images(self):
+        none = self.studio.build_prompt("a phone", [], 7, "1:1", "Director/assets/x/y")
+        self.assertEqual(none["gen"]["class_type"], "GeminiImage2Node")
+        self.assertNotIn("images", none["gen"]["inputs"])
+        self.assertEqual((none["gen"]["inputs"]["seed"], none["gen"]["inputs"]["aspect_ratio"]), (7, "1:1"))
+        self.assertEqual(none["save"]["inputs"], {"images": ["gen", 0], "filename_prefix": "Director/assets/x/y"})
+        one = self.studio.build_prompt("p", ["a.png"], 1, "16:9", "x")
+        self.assertEqual(one["gen"]["inputs"]["images"], ["ref0", 0])
+        three = self.studio.build_prompt("p", ["a.png", "b.png", "c.png"], 1, "16:9", "x")
+        self.assertEqual(three["gen"]["inputs"]["images"], ["batch", 0])
+        self.assertEqual(three["batch"]["inputs"], {"images.image0": ["ref0", 0], "images.image1": ["ref1", 0],
+                                                   "images.image2": ["ref2", 0]})
+        self.assertEqual(three["ref2"]["inputs"]["image"], "c.png")
+
+    def test_finished_job_becomes_candidates_and_approval_files_it_in_the_library(self):
+        picture(self.root / "out/Director/assets/a_00001_.png", (10, 200, 10))
+        job = {"shot_id": self.shot, "need": "character:Tom:back", "params": {"seed": 5, "prompt": "back view"},
+               "refs": ["library:characters/Tom.png"]}
+        self.studio.finished(job, ["Director/assets/a_00001_.png", "Director/assets/gone.png"])
+        need = self.by_id()["character:Tom:back"]
+        self.assertEqual(need["status"], "candidate")
+        self.assertEqual(len(need["candidates"]), 1)  # the missing file is not offered
+        self.assertEqual(need["candidates"][0]["token"], "output:Director/assets/a_00001_.png")
+        after = self.studio.approve(self.shot, "character:Tom:back", need["candidates"][0]["id"])
+        need = {n["id"]: n for n in after["needs"]}["character:Tom:back"]
+        self.assertEqual((need["status"], need["token"]), ("ready", "library:characters/Tom_back.png"))
+        entry = self.studio.library()["characters"]["Tom"]
+        self.assertEqual(entry["path"], "reference_images/characters/Tom.png")       # the supplied sheet is untouched
+        back = entry["variants"]["back"]
+        self.assertEqual((back["status"], back["made_for"], back["built_from"], back["seed"]),
+                         ("approved", "Tom on the road", ["reference_images/characters/Tom.png"], 5))
+        self.assertEqual(entry["used_in"], ["Tom on the road"])
+        with Image.open(self.root / "reference_images/characters/Tom_back.png") as filed:
+            self.assertEqual(filed.getpixel((5, 5)), (10, 200, 10))
+        self.studio.discard(self.shot, "character:Tom:back", need["candidates"][0]["id"])
+        self.assertEqual(self.by_id()["character:Tom:back"]["candidates"], [])
+        with self.assertRaises(KeyError):
+            self.studio.approve(self.shot, "character:Tom:back", "nope")
+
+    def test_adopting_an_image_uses_library_items_as_is_and_files_others_without_overwriting(self):
+        used = self.studio.use_variant(self.shot, "location:road:tom_on_the_road", "location:road:front")
+        view = {n["id"]: n for n in used["needs"]}["location:road:tom_on_the_road"]
+        self.assertEqual((view["status"], view["chosen"]), ("ready", "location:road:front"))
+        picture(self.root / "in/phone.png", (200, 10, 10))
+        self.studio.adopt(self.shot, "prop:Tom_s_phone:main", "input:phone.png")
+        prop = self.studio.library()["props"]["Tom_s_phone"]
+        self.assertEqual((prop["status"], prop["path"]), ("provided", "reference_images/props/Tom_s_phone.png"))
+        picture(self.root / "in/sheet2.png", (1, 2, 3))
+        self.studio.adopt(self.shot, "character:Tom:sheet", "input:sheet2.png")
+        with Image.open(self.root / "reference_images/characters/Tom.png") as original:
+            self.assertEqual(original.getpixel((5, 5)), (90, 120, 90))  # the supplied sheet is kept
+        self.assertEqual(len(self.studio.library()["characters"]["Tom"]["variants"]), 1)
+
+    def test_frames_unblock_when_everything_else_is_ready_and_feed_the_take_setup(self):
+        picture(self.root / "in/back.png", (5, 5, 5))
+        picture(self.root / "in/phone.png", (5, 5, 5))
+        picture(self.root / "in/first.png", (9, 9, 9))
+        self.studio.adopt(self.shot, "character:Tom:back", "input:back.png")
+        self.studio.use_variant(self.shot, "location:road:tom_on_the_road", "location:road:front")
+        self.studio.adopt(self.shot, "prop:Tom_s_phone:main", "input:phone.png")
+        first = self.by_id()["frame:Tom_on_the_road:first"]
+        self.assertEqual(first["status"], "missing")
+        self.assertEqual(first["refs"][:3], ["library:locations/road/views/front.png", "library:characters/Tom.png",
+                                             "library:characters/Tom_back.png"])
+        self.studio.adopt(self.shot, "frame:Tom_on_the_road:first", "input:first.png")
+        setup = self.studio.setup_images(self.shot)
+        self.assertEqual(setup["first"]["token"], "library:frames/Tom_on_the_road/first.png")
+        self.assertIsNone(setup["last"])
+        self.assertEqual(len(setup["references"]), 4)
+        catalog = {a["id"]: a for a in self.studio.catalog()}
+        self.assertEqual([v["label"] for v in catalog["character:Tom"]["variants"]], ["sheet", "back"])
+        self.assertIn("frame:Tom_on_the_road", catalog)
+
+
+    def test_neighbouring_shots_approved_take_is_offered_as_a_frame(self):
+        nxt = self.inbox.add_shot("The house")["id"]
+        self.assertIsNone(self.by_id()["frame:Tom_on_the_road:last"]["handoff"])
+        record = {"sha256": "ab" * 32, "name": "house_00001_.mp4", "path": "x", "rel": "x", "modified": "2026-12-06T10:00:00",
+                  "decision": "approved", "decided_at": "2026-12-06T10:05:00", "shot_id": nxt}
+        self.inbox.db.data["takes"][record["sha256"]] = record
+        picture(self.inbox.review_dir(record) / "frames" / "first.jpg", (7, 7, 7))
+        picture(self.inbox.review_dir(record) / "frames" / "last.jpg", (8, 8, 8))
+        offer = self.by_id()["frame:Tom_on_the_road:last"]["handoff"]
+        self.assertEqual((offer["frame"], offer["shot"], offer["take"]), ("first", "2 \u00b7 The house", "house_00001_.mp4"))
+        self.assertIsNone(self.by_id()["frame:Tom_on_the_road:first"]["handoff"])  # nothing before shot 1
+        later = {n["id"]: n for n in self.studio.needs(nxt)["needs"]}
+        self.assertEqual(sorted(later), ["frame:The_house:first", "frame:The_house:last"])
+        self.assertIsNone(later["frame:The_house:first"]["handoff"])               # shot 1 has no approved take
+        self.studio.adopt(self.shot, "frame:Tom_on_the_road:last", offer["token"])
+        filed = self.root / "reference_images/frames/Tom_on_the_road/last.png"
+        with Image.open(filed) as image:
+            self.assertEqual(image.getpixel((5, 5)), (7, 7, 7))
+
+    def test_library_targets_candidates_and_approval(self):
+        target = self.studio.library_target("character", "tom", "Profile Left", "in full profile facing left")
+        self.assertEqual((target["id"], target["refs"], target["aspect"]),
+                         ("character:Tom:profile_left", ["library:characters/Tom.png"], "1:1"))
+        self.assertIn("in full profile facing left", target["prompt"])
+        fresh = self.studio.library_target("location", "Clinic corridor", "toward door", "a long tiled corridor")
+        self.assertEqual((fresh["id"], fresh["refs"]), ("location:clinic_corridor:toward_door", []))
+        self.assertIn("Empty environment plate", fresh["prompt"])
+        with self.assertRaises(KeyError):
+            self.studio.library_target("frame", "x", "y")
+        with self.assertRaises(KeyError):
+            self.studio.library_target("prop", "", "main")
+        picture(self.root / "out/lib_00001_.png", (30, 60, 90))
+        job = {"scope": "library", "shot_id": None, "need": target["id"], "status": "done",
+               "params": {"seed": 3, "prompt": "p"}, "refs": target["refs"]}
+        self.studio.finished(job, ["lib_00001_.png"])
+        work = self.studio.library_work()["character:Tom"]
+        self.assertEqual((len(work["candidates"]), work["candidates"][0]["variant"]), (1, "profile_left"))
+        after = self.studio.decide_library(target["id"], work["candidates"][0]["id"], True)
+        self.assertEqual(after["work"], {})
+        entry = self.studio.library()["characters"]["Tom"]["variants"]["profile_left"]
+        self.assertEqual((entry["status"], entry["made_for"], entry["built_from"]),
+                         ("approved", "Library", ["reference_images/characters/Tom.png"]))
+        self.assertNotIn("used_in", self.studio.library()["characters"]["Tom"])
+        self.studio.finished(job, ["lib_00001_.png"])
+        left = self.studio.library_work()["character:Tom"]["candidates"][0]
+        self.studio.decide_library(target["id"], left["id"], False)
+        self.assertEqual(self.studio.library_work(), {})
+
+    def test_assistant_request_for_an_image_prompt(self):
+        need = self.by_id()["character:Tom:back"]
+        files, captions = self.studio.write_material(need["refs"])
+        self.assertEqual((len(files), captions), (1, ["characters/Tom.png"]))
+        text = self.studio.write_request(need["title"], need["kind"], need["why"], need["prompt"], captions,
+                                         "## Camera\n- Angle: From behind", "make it colder")
+        for part in ("Tom \u00b7 back view (character)", "image 1: characters/Tom.png", "Invent no story facts",
+                     "make it colder", "== Current prompt (improve it) ==", "from directly behind", "- Angle: From behind"):
+            self.assertIn(part, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

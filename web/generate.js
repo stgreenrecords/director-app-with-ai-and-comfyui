@@ -1,0 +1,377 @@
+/* Generate takes: pick images, a model workflow and a prompt, then queue a batch of new seeds.
+   Uses the helpers and state defined in takes.js. */
+"use strict";
+
+const gen = { bases: [], base: null, info: null, images: [], prompts: {}, manual: false, source: null, busy: false,
+  recommended: null, model: null };
+const KIND_TEXT = { first_last: "first + last frame", first: "first frame only", pictures: "reference pictures", fixed: "fixed inputs" };
+const ROLE_TEXT = { first: "First frame", last: "Last frame", ref: "Reference" };
+const ACTIVE = ["awaiting_client", "client_submitting", "queued", "running", "cancelling"];
+
+function savedPrompts() { try { return JSON.parse(localStorage.getItem("takes.prompts") || "{}"); } catch { return {}; } }
+function rememberPrompt() {
+  if (!gen.info) return;
+  gen.prompts[gen.info.family] = $("#gen-prompt").value;
+  const shot = $("#gen-shot").value || "unsorted";
+  const all = savedPrompts();
+  all[shot] = { ...(all[shot] || {}), ...gen.prompts };
+  localStorage.setItem("takes.prompts", JSON.stringify(all));
+}
+
+function fillShots(selected) {
+  const select = $("#gen-shot");
+  select.replaceChildren();
+  if (gen.source) { const keep = el("option", "", "Keep with the base take's group (Unsorted)"); keep.value = ""; select.append(keep); }
+  else { const none = el("option", "", "Choose a shot…"); none.value = ""; select.append(none); }
+  sequenceShots().forEach(view => { const option = el("option", "", `${view.number} · ${view.label}`); option.value = view.key; select.append(option); });
+  const fresh = el("option", "", "New shot…");
+  fresh.value = "__new";
+  select.append(fresh);
+  select.value = sequenceShots().some(view => view.key === selected) ? selected : "";
+}
+
+async function openGenerate(fromSha, shotId) {
+  gen.source = fromSha || null;
+  gen.manual = Boolean(fromSha);
+  gen.images = [];
+  gen.prompts = {};
+  gen.info = null;
+  let templates;
+  try { templates = (await api("/api/takes/templates")).templates; } catch (error) { toast(error.message, "err"); return; }
+  gen.bases = templates.map(t => ({ id: t.id, label: t.label, kind: t.kind, family: t.family, problem: t.problem,
+    note: t.from ? `Workflow file: ${t.from}` : "" }));
+  gen.recommended = null;
+  gen.model = null;
+  const take = fromSha && findTake(fromSha);
+  if (take) gen.bases.unshift({ id: fromSha, label: `Same workflow as ${take.name}`, note: "The workflow stored in that take" });
+  const usable = gen.bases.filter(base => !base.problem);
+  if (!usable.length) {
+    toast(`${gen.bases[0]?.problem || "No video workflow is set up."} Open Setup to see what to fix.`, "err");
+    go("setup");
+    return;
+  }
+  const select = $("#gen-base");
+  select.replaceChildren(...gen.bases.map(base => {
+    const option = el("option", "", base.problem ? `${base.label} (needs fixing, see Setup)` : base.label);
+    option.value = base.id;
+    option.disabled = Boolean(base.problem);
+    option.title = base.problem || "";
+    return option;
+  }));
+  const view = currentView();
+  fillShots(take ? take.shot_id : shotId || (view?.kind === "shot" ? view.key : ""));
+  $("#gen-title").textContent = take ? "More takes of this setup" : "New setup";
+  $("#gen-count").value = localStorage.getItem("takes.count") || 8;
+  $("#gen-duration").value = "";
+  if (!take) gen.prompts = { ...(savedPrompts()[$("#gen-shot").value] || {}) };
+  let first = usable[0];
+  $("#gen-instruction").value = "";
+  if (!take && shotId) {
+    try {
+      const setup = await api(`/api/sequence/${shotId}/setup`);
+      const item = (image, role) => ({ token: image.token, name: image.name, role, url: `/api/images/thumb?token=${encodeURIComponent(image.token)}` });
+      const named = token => String(token).split(/[:/\\]/).pop();
+      gen.recommended = setup.recommended;
+      gen.model = setup.model;
+      const saved = setup.saved;
+      if (saved && gen.bases.some(base => base.id === saved.base)) {
+        // what this shot was last set up with: its own workflow, prompt, images and number of takes
+        gen.images = saved.pictures ? saved.pictures.map(token => item({ token, name: named(token) }, "ref"))
+          : Object.entries(saved.images || {}).map(([role, token]) => item({ token, name: named(token) }, role));
+        const chosen = gen.bases.find(base => base.id === saved.base);
+        if (!chosen.problem) { first = chosen; gen.manual = true; }
+        if (saved.prompt) gen.prompts[chosen.family] = saved.prompt;
+        if (saved.count) $("#gen-count").value = saved.count;
+        if (saved.duration) setTimeout(() => { $("#gen-duration").value = saved.duration; }, 0);
+      } else {
+        gen.images = [...setup.images.references.map(image => item(image, "ref")),
+          ...(setup.images.first ? [item(setup.images.first, "first")] : []), ...(setup.images.last ? [item(setup.images.last, "last")] : [])].slice(0, 5);
+        const advised = gen.bases.find(base => base.id === `wf:${setup.recommended?.role}`);
+        if (advised && !advised.problem) first = advised;
+        else if (advised) toast(`The ${advised.label} workflow needs fixing (see Setup): ${advised.problem}`, "err");
+      }
+      $("#gen-instruction").value = setup.summary || "";
+    } catch { /* no plan yet: start empty */ }
+  }
+  $("#gen").showModal();
+  await selectBase(first.id, true);
+}
+
+async function selectBase(id, first) {
+  if (gen.info && !first) gen.prompts[gen.info.family] = $("#gen-prompt").value;
+  let info;
+  try { info = await api(`/api/takes/${id}/base`); }
+  catch (error) { toast(error.message, "err"); if (!gen.info) $("#gen").close(); else $("#gen-base").value = gen.base; return; }
+  gen.base = id;
+  gen.info = info;
+  $("#gen-base").value = id;
+  if (first && gen.source) {
+    gen.images = info.slots.map(slot => ({
+      token: `input:${slot.file}`, name: slot.file, url: slot.url, missing: !slot.exists,
+      role: slot.slot === "first" ? "first" : slot.slot === "last" ? "last" : "ref" }));
+    gen.prompts[info.family] = info.prompt || "";
+  }
+  if (first || !$("#gen-duration").value) $("#gen-duration").value = info.duration ?? "";
+  $("#gen-duration").disabled = info.duration === null;
+  $("#gen-prompt").value = gen.prompts[info.family] ?? "";
+  renderGenerate();
+}
+
+/* Which workflow suits the images as they are now. The model stays the one in use (or the one the plan names);
+   the kind follows the images: reference pictures, a first and a last frame, or a first frame alone. */
+function suggestion() {
+  const roles = gen.images.map(image => image.role);
+  const refs = roles.filter(role => role === "ref").length;
+  const family = gen.info?.family && gen.info.family !== "unknown" ? gen.info.family : gen.model === "MiniMax" ? "MiniMax H3" : "LTX";
+  const pick = kind => {
+    const usable = gen.bases.filter(base => base.kind === kind && !base.problem && String(base.id).startsWith("wf:"));
+    return usable.find(base => base.family === family) || usable[0] || null;
+  };
+  let kind = null, why = "";
+  if (!gen.images.length) return { kind: null, base: null, text: "Add the images for this shot. Director recommends a workflow from the frames and reference pictures it has." };
+  if (refs > 0 || gen.images.length > 2) { kind = "pictures"; why = `${gen.images.length} image(s), ${refs} of them reference(s): only MiniMax takes reference pictures. LTX and the frame workflows use a first and a last frame.`; }
+  else if (roles.includes("first") && roles.includes("last")) { kind = "first_last"; why = "A first and a last frame and no other references: a first + last frame workflow fits."; }
+  else if (roles.includes("first")) { kind = "first"; why = "Only a first frame: a first frame workflow fits."; }
+  else return { kind: null, base: null, text: "Mark one image as First frame, or mark images as Reference for MiniMax." };
+  const base = pick(kind);
+  return { kind, base, text: base ? `Recommended: ${base.label}. ${why}` : `${why} No working workflow of that kind is set up (see Setup).` };
+}
+
+function usage(index) {
+  const image = gen.images[index];
+  const kind = gen.info.kind;
+  if (kind === "pictures") return { text: `Picture ${index + 1}`, used: true };
+  const firstOf = role => gen.images.findIndex(item => item.role === role) === index;
+  if (image.role === "first" && firstOf("first")) return { text: "First frame", used: true };
+  if (image.role === "last" && kind === "first_last" && firstOf("last")) return { text: "Last frame", used: true };
+  return { text: "Not used by this workflow", used: false };
+}
+
+function renderGenerate() {
+  const info = gen.info;
+  const base = gen.bases.find(item => item.id === gen.base);
+  $("#gen-from").textContent = [base?.note, `Workflow type: ${info.family || "unknown model"} · ${KIND_TEXT[info.kind]}`].filter(Boolean).join(" · ");
+  const holder = $("#gen-images");
+  holder.replaceChildren();
+  if (info.kind === "fixed") {
+    holder.append(el("div", "hint", "This workflow's images cannot be changed from here; the takes will use the same inputs."));
+  } else {
+    gen.images.forEach((image, index) => {
+      const use = usage(index);
+      const tile = el("div", "g-img" + (use.used ? "" : " unused") + (image.missing ? " missing" : ""));
+      const picture = image.url ? el("img") : el("div", "hole", image.missing ? "not on disk" : "choose");
+      if (image.url) picture.src = image.url;
+      picture.title = "Click to replace";
+      picture.onclick = () => openPicker(chosen => { Object.assign(image, chosen, { missing: false }); changedImages(); });
+      tile.append(picture, el("div", "used", use.text), el("div", "nm", image.name));
+      tile.lastChild.title = image.name;
+      const role = el("select");
+      Object.entries(ROLE_TEXT).forEach(([value, label]) => { const option = el("option", "", label); option.value = value; role.append(option); });
+      role.value = image.role;
+      role.onchange = () => { image.role = role.value; changedImages(); };
+      tile.append(role);
+      const acts = el("div", "acts");
+      const move = (delta, label) => { const button = el("button", "btn", label); button.disabled = index + delta < 0 || index + delta >= gen.images.length;
+        button.onclick = () => { gen.images.splice(index + delta, 0, gen.images.splice(index, 1)[0]); changedImages(); }; return button; };
+      const remove = el("button", "btn", "Remove");
+      remove.onclick = () => { gen.images.splice(index, 1); changedImages(); };
+      acts.append(move(-1, "◀"), move(1, "▶"), remove);
+      tile.append(acts);
+      holder.append(tile);
+    });
+    if (gen.images.length < 5) {
+      const add = el("button", "g-add", "+ Add image");
+      add.onclick = () => openPicker(chosen => {
+        const roles = gen.images.map(image => image.role);
+        const role = !roles.includes("first") ? "first" : !roles.includes("last") && gen.images.length < 2 ? "last" : "ref";
+        gen.images.push({ ...chosen, role });
+        changedImages();
+      });
+      holder.append(add);
+    }
+  }
+  const hint = suggestion();
+  const chosen = gen.bases.find(item => item.id === gen.base);
+  const differs = hint.base && chosen && hint.base.id !== chosen.id && String(chosen.id).startsWith("wf:");
+  const planned = gen.recommended?.why && !gen.source && !gen.images.length ? ` ${gen.recommended.why}` : "";
+  $("#gen-suggest").textContent = info.kind === "fixed" ? "" : hint.text + (differs && gen.manual ? ` You chose ${chosen.label}; that is your call.` : "") + planned;
+  $("#gen-prompt-for").textContent = `for ${info.family || "this model"}`;
+  $("#gen-prompt-hint").textContent = info.family === "MiniMax H3"
+    ? "MiniMax: name each image as <Picture N> in the order shown above and say what it supplies (identity, environment, start composition)."
+    : info.family === "LTX" ? "LTX: one present-tense paragraph. Describe each character's look, the action in order, the camera, then the ending composition." : "";
+  $("#gen-example").hidden = Boolean(gen.source) || !info.prompt;
+  $("#gen-suggestion").hidden = true;
+  if (typeof paintAssist === "function") paintAssist();
+  validateGenerate();
+}
+
+function changedImages() {
+  const hint = suggestion();
+  const wanted = !gen.manual && hint.base;
+  if (wanted && wanted.id !== gen.base) selectBase(wanted.id);
+  else renderGenerate();
+}
+
+function validateGenerate() {
+  const info = gen.info;
+  const problems = [];
+  const has = role => gen.images.some((image, index) => image.role === role && usage(index).used && !image.missing);
+  if (info.paid?.length) problems.push(`This workflow uses a hosted, paid node (${info.paid.join(", ")}); batch generation is for local models only.`);
+  if (!gen.source && !$("#gen-shot").value) problems.push("Choose the shot these takes are for.");
+  if (!$("#gen-prompt").value.trim()) problems.push("Write the prompt.");
+  if (info.kind === "first_last" && !(has("first") && has("last"))) problems.push("This workflow needs a first and a last frame image.");
+  if (info.kind === "first" && !has("first")) problems.push("This workflow needs a first frame image.");
+  if (info.kind === "pictures" && !gen.images.length) problems.push("Add at least one reference picture.");
+  if (info.kind !== "fixed" && gen.images.some((image, index) => image.missing && usage(index).used)) problems.push("Replace the image that is no longer on disk.");
+  const box = $("#gen-blocked");
+  box.hidden = !problems.length;
+  box.textContent = problems.join(" ");
+  const count = Number($("#gen-count").value) || 0;
+  $("#gen-go").disabled = problems.length > 0 || gen.busy || count < 1;
+  $("#gen-save").hidden = Boolean(gen.source) || !$("#gen-shot").value || $("#gen-shot").value === "__new";
+  $("#gen-save").disabled = gen.busy || !$("#gen-prompt").value.trim();
+  $("#gen-go").textContent = gen.busy ? "Queuing…" : `Queue ${count} take${count === 1 ? "" : "s"}`;
+  return !problems.length;
+}
+
+function generateBody() {
+  const info = gen.info;
+  const body = { base: gen.base, shot_id: $("#gen-shot").value || null, count: Number($("#gen-count").value),
+    prompt: $("#gen-prompt").value, duration: $("#gen-duration").disabled ? null : $("#gen-duration").value || null,
+    provider: $("#assistant").value };
+  if (info.kind === "pictures") body.pictures = gen.images.map(image => image.token);
+  else if (info.kind !== "fixed") {
+    body.images = {};
+    gen.images.forEach((image, index) => { if (usage(index).used) body.images[image.role] = image.token; });
+  }
+  return body;
+}
+
+/* Keep the shot's workflow, prompt and images without generating; such shots can be queued together later. */
+async function saveSetup() {
+  if (gen.busy || !gen.info) return;
+  rememberPrompt();
+  const body = generateBody();
+  try { await api(`/api/sequence/${body.shot_id}/setup`, body); toast("Setup saved for this shot. Queue it with others from the Sequence page.", "ok"); }
+  catch (error) { toast(error.message, "err"); }
+}
+
+async function queueGenerate() {
+  if (!validateGenerate() || gen.busy) return;
+  rememberPrompt();
+  const body = generateBody();
+  localStorage.setItem("takes.count", body.count);
+  gen.busy = true;
+  validateGenerate();
+  try {
+    const result = await api("/api/takes/generate", body);
+    toast(`${result.queued} take(s) queued for ${result.shot}. They appear here as they finish.`, "ok");
+    $("#gen").close();
+    pollQueue();
+  } catch (error) {
+    $("#gen-blocked").hidden = false;
+    $("#gen-blocked").textContent = error.message;
+  } finally { gen.busy = false; validateGenerate(); }
+}
+
+// ---------------------------------------------------------------- image picker
+let pickerDone = null;
+async function openPicker(done) {
+  pickerDone = done;
+  $("#picker").showModal();
+  await showSource(localStorage.getItem("takes.source") || "output");
+}
+async function showSource(source) {
+  let data;
+  try { data = await api(`/api/images?source=${encodeURIComponent(source)}`); }
+  catch { source = "output"; data = await api("/api/images?source=output"); }
+  localStorage.setItem("takes.source", source);
+  const tabs = $("#picker-sources");
+  tabs.replaceChildren(...data.sources.map(item => { const button = el("button", item.id === source ? "sel" : "", item.label);
+    button.onclick = () => showSource(item.id); return button; }));
+  const grid = $("#picker-grid");
+  grid.replaceChildren(...data.images.map(image => {
+    const button = el("button", "p-img");
+    const picture = el("img");
+    picture.loading = "lazy";
+    picture.src = `/api/images/thumb?token=${encodeURIComponent(image.token)}`;
+    button.append(picture, el("span", "", image.name), el("span", "", `${image.folder && image.folder !== "." ? image.folder + " · " : ""}${image.modified.replace("T", " ").slice(0, 16)}`));
+    button.title = image.name;
+    button.onclick = () => choose({ token: image.token, name: image.name, url: picture.src });
+    return button;
+  }));
+  if (!data.images.length) grid.append(el("p", "hint", "No images here yet."));
+}
+function choose(image) { $("#picker").close(); const done = pickerDone; pickerDone = null; if (done) done(image); }
+async function uploadPicked(file) {
+  try {
+    const response = await fetch(`/api/images/upload?filename=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.detail || response.statusText);
+    choose({ token: body.token, name: body.name, url: `/api/images/thumb?token=${encodeURIComponent(body.token)}` });
+  } catch (error) { toast(error.message, "err"); }
+}
+
+// ---------------------------------------------------------------- queue
+let queueJobs = [];
+async function pollQueue() {
+  let data;
+  try { data = await api("/api/takes/queue"); } catch { return; }
+  queueJobs = data.jobs;
+  const active = data.jobs.filter(job => ACTIVE.includes(job.status));
+  const running = active.filter(job => job.status === "running");
+  const pill = $("#queue-pill");
+  pill.hidden = !active.length;
+  const progress = running[0]?.progress ? ` ${running[0].progress}%` : "";
+  pill.textContent = `Generating${progress} · ${active.length} left`;
+  $("#queue-client").textContent = data.client.connected ? "Your ComfyUI window is connected."
+    : "Your ComfyUI window is not connected: open ComfyUI and keep its tab open so queued takes can start.";
+  if ($("#queue").open) renderQueue();
+}
+function renderQueue() {
+  const text = { awaiting_client: "waiting for ComfyUI", client_submitting: "submitting", queued: "queued", running: "running",
+    done: "done", error: "failed", cancelled: "cancelled", cancelling: "cancelling" };
+  $("#queue-list").replaceChildren(...queueJobs.slice(0, 40).map(job => {
+    const row = el("li");
+    row.append(el("span", "q-label", job.shot));
+    const status = el("span", `q-status ${job.status}`, text[job.status] + (job.status === "running" && job.progress ? ` ${job.progress}%` : ""));
+    row.append(status);
+    row.append(el("span", "q-sub", [job.model, `seed ${job.seed}`, job.duration && `${job.duration} s`, job.created.replace("T", " "), job.error].filter(Boolean).join(" · ")));
+    return row;
+  }));
+  if (!queueJobs.length) $("#queue-list").append(el("li", "", "Nothing has been queued from Director yet."));
+}
+
+// ---------------------------------------------------------------- wiring
+$("#btn-new").onclick = () => openGenerate();
+$("#gen-close").onclick = () => { rememberPrompt(); $("#gen").close(); };
+$("#gen-base").onchange = event => { gen.manual = true; selectBase(event.target.value); };
+$("#gen-go").onclick = queueGenerate;
+$("#gen-example").onclick = () => { $("#gen-prompt").value = gen.info.prompt || ""; validateGenerate(); };
+["gen-prompt", "gen-count"].forEach(id => { $("#" + id).oninput = validateGenerate; });
+$("#gen-shot").onchange = async () => {
+  if ($("#gen-shot").value === "__new") {
+    const answer = await ask({ title: "New shot", okLabel: "Add shot", text: "It is added at the end of the sequence.",
+      fields: [{ id: "name", label: "Name", placeholder: "For example: She hears the footstep", required: true }] });
+    let created = null;
+    if (answer) { try { created = await api("/api/sequence", { name: answer.name }); await load(); } catch (error) { toast(error.message, "err"); } }
+    fillShots(created?.id || "");
+  }
+  validateGenerate();
+  if (gen.source) return;
+  const saved = savedPrompts()[$("#gen-shot").value];
+  if (saved) { gen.prompts = { ...saved, ...Object.fromEntries(Object.entries(gen.prompts).filter(([, text]) => text)) };
+    if (!$("#gen-prompt").value) $("#gen-prompt").value = gen.prompts[gen.info?.family] ?? ""; validateGenerate(); }
+};
+$("#picker-close").onclick = () => $("#picker").close();
+$("#picker-file").onchange = event => { const file = event.target.files[0]; event.target.value = ""; if (file) uploadPicked(file); };
+$("#queue-pill").onclick = () => { $("#queue").showModal(); renderQueue(); };
+$("#queue-close").onclick = () => $("#queue").close();
+$("#queue-cancel").onclick = async () => {
+  try { const result = await api("/api/takes/queue/cancel", {}); toast(`${result.cancelled} job(s) cancelled`); pollQueue(); }
+  catch (error) { toast(error.message, "err"); }
+};
+pollQueue();
+setInterval(pollQueue, 4000);
+
+$("#gen-save").onclick = saveSetup;

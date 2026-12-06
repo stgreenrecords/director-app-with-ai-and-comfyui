@@ -1,0 +1,261 @@
+"""Story: idea, script, shot split, the two mandatory challenges and creating shots in the sequence.
+No assistant is called.
+
+    .venv/Scripts/python.exe tests/test_story.py
+"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+APP = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP / "server"))
+
+import story  # noqa: E402
+import takes  # noqa: E402
+
+ROUND = {"verdict": "It works if the opponent is clearer.", "strengths": ["A clear want."],
+         "findings": [{"area": "premise", "severity": "medium", "issue": "The opponent is vague.", "principle": "A story needs a force against the want.",
+                       "source": "Truby: opponent", "suggestion": "Name who or what stops her.", "shots": []},
+                      {"area": "hook", "severity": "high", "issue": "No hook.", "principle": "The premise needs irony.",
+                       "source": "Save the Cat: logline", "suggestion": "Find the contradiction.", "shots": [2]}],
+         "questions": ["How does it end?"]}
+
+
+class StoryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        cfg = {"project_root": str(root / "film"), "comfy_output_dir": str(root / "out"), "take_reviews_dir": str(root / "r"),
+               "take_review_tool": "none", "approved_video_dir": str(root / "ok"), "project_name": "Film", "project_blurb": 'the film "Film"'}
+        self.inbox = takes.TakeInbox(cfg, root / "data")
+        self.story = story.StoryBoard(cfg, self.inbox)
+        self.root = root
+
+    def install_skills(self):
+        for name, body, extra in (("planning-script", "Test the premise first.", "Short forms keep the proportions."),
+                                  ("stitching-shots", "Cut on the look.", "Match the direction of travel."),
+                                  ("story-review", "What does the viewer expect next?", "Surprise must be prepared.")):
+            skill = self.root / "film" / ".claude" / "skills" / name
+            (skill / "references").mkdir(parents=True, exist_ok=True)
+            (skill / "SKILL.md").write_text(f"---\nname: {name}\n---\n{body}", encoding="utf-8")
+            (skill / "references" / "structures.md").write_text(extra, encoding="utf-8")
+
+    def answer_all(self, stage):
+        for finding in self.story.load()["findings"]:
+            if finding["stage"] == stage and finding["state"] == "open":
+                self.story.set_finding(finding["id"], "dismissed", "my decision")
+
+    def test_steps_follow_the_work(self):
+        self.assertEqual(self.story.load()["step"], "idea")
+        self.assertEqual(self.story.save({"idea": "A woman waits for a bus that never comes."})["step"], "mode")
+        view = self.story.save({"mode": "together"})
+        self.assertEqual((view["step"], view["can_apply"]), ("idea_challenge", False))
+        view = self.story.add_round("idea", ROUND, "Claude Code")
+        self.assertEqual((view["gate"]["idea"]["open"], view["gate"]["idea"]["passed"]), (2, False))
+        self.assertEqual([f["severity"] for f in view["findings"]], ["high", "medium"])   # most important first
+        self.assertEqual(view["answers"][0]["q"], "How does it end?")
+        self.answer_all("idea")
+        view = self.story.load()
+        self.assertEqual((view["gate"]["idea"]["passed"], view["step"]), (True, "split"))
+        view = self.story.save({"shots": [{"title": "The stop", "action": "She waits.", "seconds": 4}, {"title": "The road", "action": "Empty."}]})
+        self.assertEqual((view["step"], view["seconds"], view["unlinked"]), ("split_challenge", 4.0, 2))
+
+    def test_shots_cannot_be_created_before_both_challenges_are_answered(self):
+        self.story.save({"idea": "An idea.", "mode": "own", "shots": [{"title": "One", "action": "x"}]})
+        with self.assertRaises(PermissionError):
+            self.story.apply()
+        self.assertFalse(self.story.may_add_shots())
+        self.story.add_round("idea", {**ROUND, "findings": []}, "Codex")
+        with self.assertRaises(PermissionError):
+            self.story.apply()                                   # the split has not been challenged
+        self.story.add_round("split", ROUND, "Codex")
+        with self.assertRaises(PermissionError):
+            self.story.apply()                                   # its points are still open
+        self.answer_all("split")
+        with self.assertRaises(PermissionError):
+            self.story.apply()                                   # the whole plan has not been reviewed by a fresh reader
+        self.assertEqual(self.story.load()["step"], "review")
+        self.story.add_round("review", {**ROUND, "curve": [], "upgrades": []}, "Codex")
+        with self.assertRaises(PermissionError):
+            self.story.apply()                                   # the review's points are still open
+        self.answer_all("review")
+        view = self.story.apply()
+        self.assertEqual((view["created"], view["step"], view["unlinked"]), (1, "done", 0))
+        self.assertEqual([s["name"] for s in self.inbox.sequence()], ["One"])
+        self.assertTrue(self.story.may_add_shots())
+
+    def ready(self, rows):
+        self.story.save({"idea": "An idea.", "mode": "own", "shots": rows})
+        self.story.add_round("idea", {**ROUND, "findings": []}, "Codex")
+        self.story.add_round("split", {**ROUND, "findings": []}, "Codex")
+        self.story.add_round("review", {**ROUND, "findings": [], "curve": [], "upgrades": []}, "Codex")
+        return self.story.apply()
+
+    def test_story_and_sequence_stay_in_step(self):
+        view = self.ready([{"title": "One", "action": "first"}, {"title": "Two", "action": "second"}, {"title": "Three", "action": "third"}])
+        rows = view["shots"]
+        self.assertEqual([r["sequence_number"] for r in rows], [1, 2, 3])
+        # rename and re-order in the story
+        rows[0]["title"] = "Opening"
+        self.story.save({"shots": [rows[2], rows[0], rows[1]]})
+        self.assertEqual([s["name"] for s in self.inbox.sequence()], ["Three", "Opening", "Two"])
+        self.assertEqual(self.inbox.sequence()[1]["note"], "first")
+        # edit one shot from its workspace
+        shot_id = self.inbox.sequence()[2]["id"]
+        self.story.edit_shot(shot_id, {"title": "Two again", "action": "changed", "seconds": "3.5"})
+        row = next(r for r in self.story.load()["shots"] if r["shot_id"] == shot_id)
+        self.assertEqual((row["title"], row["action"], row["seconds"], self.inbox.sequence()[2]["name"]), ("Two again", "changed", 3.5, "Two again"))
+        # a shot renamed in the sequence is renamed in the story
+        self.inbox.update_shot(shot_id, "Renamed outside")
+        self.story.renamed_in_sequence(shot_id, "Renamed outside")
+        self.assertEqual(next(r for r in self.story.load()["shots"] if r["shot_id"] == shot_id)["title"], "Renamed outside")
+        # a shot made outside the story (filing takes) gets a row
+        extra = self.inbox.add_shot("From takes", "note")
+        self.assertEqual(self.story.load()["shots"][-1]["shot_id"], extra["id"])
+
+    def test_a_linked_shot_is_only_removed_on_purpose(self):
+        view = self.ready([{"title": "One", "action": "a"}, {"title": "Two", "action": "b"}])
+        kept = self.story.save({"shots": [view["shots"][0]]})          # a save that forgot a row does not drop the shot
+        self.assertEqual(len(kept["shots"]), 2)
+        self.assertEqual(len(self.inbox.sequence()), 2)
+        gone = self.story.remove_row(view["shots"][1]["id"])
+        self.assertEqual((len(gone["shots"]), [s["name"] for s in self.inbox.sequence()]), (1, ["One"]))
+
+    def test_challenge_again_replaces_open_points_and_keeps_decisions(self):
+        self.story.save({"idea": "An idea.", "mode": "together"})
+        first = self.story.add_round("idea", ROUND, "Codex")
+        self.story.set_finding(first["findings"][0]["id"], "accepted", "will add a rival")
+        second = self.story.add_round("idea", {**ROUND, "findings": [ROUND["findings"][0]]}, "Codex")
+        states = sorted((f["round"], f["state"]) for f in second["findings"])
+        self.assertEqual(states, [(1, "accepted"), (2, "open")])
+        self.assertEqual(len({f["id"] for f in second["findings"]}), 2)
+        self.assertEqual(second["gate"]["idea"]["rounds"], 2)
+        self.assertFalse(second["gate"]["idea"]["changed"])
+        self.assertTrue(self.story.save({"idea": "A different idea."})["gate"]["idea"]["changed"])
+
+    def test_requests_carry_the_skill_the_story_and_the_directors_decisions(self):
+        self.install_skills()
+        self.story.save({"idea": "A woman waits for a bus.", "mode": "own", "format": "Trailer", "length": "60 seconds",
+                         "script": "She waits. The road is empty.", "shots": [{"title": "The stop", "action": "She waits.", "seconds": 4}],
+                         "answers": [{"q": "How does it end?", "a": "She walks."}]})
+        first = self.story.add_round("idea", ROUND, "Codex")
+        self.story.set_finding(first["findings"][0]["id"], "dismissed", "no hook wanted")
+        text = self.story.challenge_request("split")
+        for expected in ("Test the premise first.", "Short forms keep the proportions.", "A woman waits for a bus.", "1. The stop (4 s)",
+                         "A: She walks.", "do not raise it again", "no hook wanted", "60 seconds", "only creative authority",
+                         "Cut on the look.", "EVERY pair of neighbouring shots", "fiction for the screen"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Cut on the look.", self.story.challenge_request("idea"))   # no shots yet: no joins to check
+        own = self.story.proposal_request("split", "under ten shots")
+        self.assertIn("WITHOUT changing the story", own)
+        self.assertIn("under ten shots", own)
+        self.assertIn("Cut on the look.", own)                    # a split is always proposed with the stitching skill
+        with self.assertRaises(ValueError):
+            self.story.challenge_request("nonsense")
+
+    def test_joins_from_the_split_challenge_are_kept_per_pair_of_shots(self):
+        view = self.story.save({"idea": "An idea.", "mode": "own", "shots": [
+            {"title": "One", "action": "She looks up.", "framing": "close, locked", "join": "cut on her look"},
+            {"title": "Two", "action": "The monitor."}, {"title": "Three", "action": "She turns."}]})
+        self.assertEqual((view["shots"][0]["framing"], view["shots"][0]["join"]), ("close, locked", "cut on her look"))
+        joins = [{"from": 1, "to": 2, "kind": "cut on a look", "status": "ok", "note": "Her eyeline leads to the monitor."},
+                 {"from": 2, "to": 3, "kind": "match on action", "status": "conflict", "note": "Shot 3 starts with her already turned."},
+                 {"from": 1, "to": 3, "kind": "nonsense", "status": "ok", "note": "not neighbours"}]
+        view = self.story.add_round("split", {**ROUND, "findings": [], "joins": joins}, "Codex")
+        self.assertEqual([(r.get("join_check") or {}).get("status") for r in view["shots"]], ["ok", "conflict", None])
+        text = (self.root / "film" / "story" / "story.md").read_text(encoding="utf-8")
+        self.assertIn("*Join to the next shot:* cut on her look", text)
+        # re-ordering the shots drops the checks that no longer describe neighbours
+        rows = view["shots"]
+        view = self.story.save({"shots": [rows[0], rows[2], rows[1]]})
+        self.assertEqual([(r.get("join_check") or {}).get("status") for r in view["shots"]], [None, None, None])
+
+    def test_a_prompt_is_written_with_both_neighbours_in_view(self):
+        view = self.ready([{"title": "One", "action": "She walks to the door.", "framing": "wide", "join": "cut as her hand reaches the handle"},
+                           {"title": "Two", "action": "Her hand turns the handle.", "framing": "close"},
+                           {"title": "Three", "action": "The door opens on the dark."}])
+        ids = [row["shot_id"] for row in view["shots"]]
+        self.story.add_round("split", {**ROUND, "findings": [], "joins": [
+            {"from": 1, "to": 2, "kind": "match on action", "status": "risk", "note": "Say which hand."}]}, "Codex")
+        text = self.story.stitch_context(ids[1], {ids[0]: "A woman in a grey coat walks left to right to a red door."})
+        for expected in ("Previous shot: shot 1, One", "cut as her hand reaches the handle", "APPROVED take", "grey coat",
+                         "This shot: shot 2, Two", "Next shot: shot 3, Three", "risk (match on action). Say which hand.",
+                         "Join in:", "Join out:"):
+            self.assertIn(expected, text)
+        first = self.story.stitch_context(ids[0])
+        self.assertIn("Previous shot: none. This is the first shot", first)
+        self.assertEqual(self.story.stitch_context("unknown"), "")
+
+    def test_the_review_comes_last_and_carries_the_whole_state(self):
+        self.install_skills()
+        self.story.save({"idea": "A woman waits for a bus.", "mode": "own", "format": "Trailer", "script": "She waits.",
+                         "shots": [{"title": "The stop", "action": "She waits.", "framing": "wide", "join": "cut on her look"},
+                                   {"title": "The road", "action": "Empty."}]})
+        with self.assertRaises(ValueError):
+            self.story.challenge_request("review")               # not before the first two are done
+        first = self.story.add_round("idea", ROUND, "Codex")
+        self.story.set_finding(first["findings"][0]["id"], "dismissed", "no hook wanted")
+        self.story.set_finding(first["findings"][1]["id"], "accepted", "")
+        self.story.add_round("split", {**ROUND, "findings": [], "joins": [
+            {"from": 1, "to": 2, "kind": "cut on a look", "status": "risk", "note": "Say where she looks."}]}, "Codex")
+        text = self.story.challenge_request("review")
+        for expected in ("NEW reader", "What does the viewer expect next?", "Surprise must be prepared.", "A woman waits for a bus.",
+                         "1. The stop", "Join to the next shot: cut on her look", "no hook wanted", "do not raise it again",
+                         "shot 1 to 2: risk (cut on a look). Say where she looks.", "fiction for the screen", "`curve`", "`upgrades`"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Test the premise first.", text)        # the earlier skills' work is not repeated
+
+    def test_the_review_gives_a_pull_for_every_shot_and_bolder_options(self):
+        view = self.story.save({"idea": "An idea.", "mode": "own", "shots": [{"title": "One", "action": "a"}, {"title": "Two", "action": "b"}]})
+        self.story.add_round("idea", {**ROUND, "findings": []}, "Codex")
+        self.story.add_round("split", {**ROUND, "findings": []}, "Codex")
+        review = {**ROUND, "findings": [ROUND["findings"][0]],
+                  "curve": [{"shot": 1, "pull": 4, "expects": "she will open the door", "delivers": "opens", "note": "a question is raised"},
+                            {"shot": 2, "pull": 9, "expects": "the door opens", "delivers": "nonsense", "note": "exactly as expected"},
+                            {"shot": 7, "pull": 3, "expects": "x", "delivers": "delays", "note": "no such shot"}],
+                  "upgrades": [{"shots": [2], "idea": "The door is already open.", "why": "It overturns the wait.", "source": "Mackendrick"},
+                               {"shots": [], "idea": "", "why": "", "source": ""}]}
+        view = self.story.add_round("review", review, "Claude Code")
+        self.assertEqual([(r["pull_check"]["pull"], r["pull_check"]["delivers"]) for r in view["shots"]], [(4, "opens"), (5, "confirms")])
+        last = view["gate"]["review"]["last"]
+        self.assertEqual([u["idea"] for u in last["upgrades"]], ["The door is already open."])
+        self.assertEqual((view["gate"]["review"]["open"], view["step"], view["can_apply"]), (1, "review", False))
+        self.answer_all("review")
+        view = self.story.load()
+        self.assertEqual((view["step"], view["can_apply"]), ("apply", True))
+        self.assertFalse(view["gate"]["review"]["changed"])
+        self.assertTrue(self.story.save({"script": "A new script."})["gate"]["review"]["changed"])
+
+    def test_each_shot_keeps_its_own_setup(self):
+        import images
+        import plans
+        import setups
+        view = self.ready([{"title": "One", "action": "a"}, {"title": "Two", "action": "b"}])
+        cfg = self.story.cfg
+        shelf = images.ImageShelf({**cfg, "comfy_input_dir": str(self.root / "in")}, self.root / "data")
+        store = setups.ShotSetups(plans.ShotPlans(cfg, self.inbox, shelf))
+        first, second = [row["shot_id"] for row in view["shots"]]
+        self.assertIsNone(store.load(first))
+        saved = store.save(first, {"base": "wf:video_ltx", "prompt": "She waits.", "images": {"first": "input:a.png"},
+                                   "count": 99, "duration": 4, "unknown": "dropped"})
+        self.assertEqual((saved["base"], saved["count"], "unknown" in saved), ("wf:video_ltx", 30, False))
+        store.save(second, {"base": "wf:video_minimax", "prompt": "The road.", "pictures": ["library:x.png"], "count": 6})
+        self.assertEqual((store.load(first)["base"], store.load(second)["base"]), ("wf:video_ltx", "wf:video_minimax"))
+
+    def test_the_skill_is_required_and_the_story_file_is_readable(self):
+        self.story.save({"idea": "An idea.", "mode": "own", "logline": "When X, Y must Z.", "shots": [{"title": "One", "action": "a", "purpose": "hook"}]})
+        if not story.load_skill(self.root / "film"):               # no project copy and Director's own not installed yet
+            with self.assertRaises(FileNotFoundError):
+                self.story.challenge_request("idea")
+        text = (self.root / "film" / "story" / "story.md").read_text(encoding="utf-8")
+        for expected in ("# Story: Film", "When X, Y must Z.", "### 1. One", "*Purpose:* hook"):
+            self.assertIn(expected, text)
+        saved = json.loads((self.root / "film" / "story" / "story.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["shots"][0]["title"], "One")
+
+
+if __name__ == "__main__":
+    unittest.main()

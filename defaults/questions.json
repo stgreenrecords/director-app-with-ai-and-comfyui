@@ -1,0 +1,456 @@
+{
+  "about": "Director's default question bank for shot planning. A project may ship its own at .claude/skills/shot-planning/references/questions.json; that file then replaces this one.",
+  "topics": [
+    {
+      "id": "overview",
+      "title": "Overview",
+      "questions": [
+        {
+          "id": "summary",
+          "type": "text",
+          "text": "Describe the shot in your own words: what do we see and hear, in order?",
+          "hint": "One short paragraph. This is what the reviewers and the prompt are checked against."
+        },
+        {
+          "id": "purpose",
+          "type": "single",
+          "text": "What is the one thing the audience must feel or understand after this shot?",
+          "options": [
+            {
+              "label": "Dread",
+              "hint": "Something is already wrong and it is getting closer."
+            },
+            {
+              "label": "Shock",
+              "hint": "An immediate scare."
+            },
+            {
+              "label": "Unease",
+              "hint": "Everything looks calm, but it feels off."
+            },
+            {
+              "label": "A question",
+              "hint": "The audience is left asking what is happening."
+            }
+          ]
+        },
+        {
+          "id": "duration",
+          "type": "single",
+          "text": "How long should the shot run?",
+          "options": [
+            {
+              "label": "4-5 seconds",
+              "hint": "One clear action with a beat before and after. Short takes hold faces and motion better.",
+              "recommended": true
+            },
+            {
+              "label": "2-3 seconds",
+              "hint": "A fast cut: one gesture or one reveal."
+            },
+            {
+              "label": "6 seconds",
+              "hint": "The project's default maximum for one generated shot."
+            },
+            {
+              "label": "Longer than 6 seconds",
+              "hint": "Needs your explicit OK under the project rules. Say how long in the details."
+            }
+          ]
+        },
+        {
+          "id": "primary_action",
+          "type": "text",
+          "text": "What is the one primary action?",
+          "hint": "If there are two, consider splitting the shot."
+        }
+      ]
+    },
+    {
+      "id": "characters",
+      "title": "Characters",
+      "questions": [
+        {
+          "id": "characters",
+          "type": "multi",
+          "source": "characters",
+          "text": "Who is in frame?",
+          "hint": "Tick everyone visible. Name anyone new in the details."
+        },
+        {
+          "id": "wardrobe",
+          "type": "text",
+          "text": "For each character: wardrobe and physical state in this shot.",
+          "hint": "Clean, wet, injured, younger, holding something."
+        },
+        {
+          "id": "positions",
+          "type": "text",
+          "text": "Where does each one start in the frame, and where do they end?"
+        },
+        {
+          "id": "facing",
+          "type": "text",
+          "text": "Which way does each one face, and where do they look?"
+        }
+      ]
+    },
+    {
+      "id": "action",
+      "title": "Action and movement",
+      "questions": [
+        {
+          "id": "steps",
+          "type": "text",
+          "text": "What happens, step by step, in order?",
+          "hint": "One line per visible step."
+        },
+        {
+          "id": "speed",
+          "type": "single",
+          "text": "How fast is the action?",
+          "options": [
+            {
+              "label": "Natural",
+              "hint": "Real-time, unhurried.",
+              "recommended": true
+            },
+            {
+              "label": "Still",
+              "hint": "Almost no movement; tension comes from waiting."
+            },
+            {
+              "label": "Slow",
+              "hint": "Deliberate, heavy."
+            },
+            {
+              "label": "Sudden",
+              "hint": "A fast, violent beat."
+            }
+          ]
+        },
+        {
+          "id": "end_state",
+          "type": "text",
+          "text": "What must be true at the last frame, and what must not happen yet?"
+        },
+        {
+          "id": "other_motion",
+          "type": "text",
+          "text": "Does anything else move: a vehicle, a door, a creature, debris?"
+        }
+      ]
+    },
+    {
+      "id": "emotion",
+      "title": "Emotion and performance",
+      "questions": [
+        {
+          "id": "feeling",
+          "type": "text",
+          "text": "What is each character feeling at the start, and what changes?"
+        },
+        {
+          "id": "shows",
+          "type": "multi",
+          "text": "How does it show?",
+          "hint": "Visible behaviour, not labels. Describe it in the details.",
+          "options": [
+            {
+              "label": "Face"
+            },
+            {
+              "label": "Eyes"
+            },
+            {
+              "label": "Breath"
+            },
+            {
+              "label": "Hands"
+            },
+            {
+              "label": "Posture"
+            }
+          ]
+        },
+        {
+          "id": "dialogue",
+          "type": "text",
+          "text": "Is anything said? The exact words, who says them, and how.",
+          "hint": "Leave empty for no dialogue."
+        },
+        {
+          "id": "sound_design",
+          "type": "single",
+          "text": "Sound design for this shot?",
+          "hint": "The prompt carries the sound: models generate picture and sound together.",
+          "options": [
+            {
+              "label": "Natural sound only",
+              "hint": "What the place and the action really sound like. No music, no designed effects.",
+              "recommended": true
+            },
+            {
+              "label": "Natural sound with one designed accent",
+              "hint": "One deliberate sound, such as a low hit or a rising tone. Describe it in the details."
+            },
+            {
+              "label": "Near silence",
+              "hint": "Almost nothing but breath or room tone; the quiet is the effect."
+            },
+            {
+              "label": "Score or drone under the shot",
+              "hint": "Describe the music in the details. Most trailer music is added in the edit instead."
+            }
+          ]
+        },
+        {
+          "id": "sound",
+          "type": "text",
+          "text": "Which sounds must be heard, and when? Is there a silence that matters?"
+        }
+      ]
+    },
+    {
+      "id": "environment",
+      "title": "Environment",
+      "questions": [
+        {
+          "id": "location",
+          "type": "single",
+          "source": "locations",
+          "text": "Which location?",
+          "hint": "Say which part of it in the details. Name a new place there if it is not listed."
+        },
+        {
+          "id": "time_light",
+          "type": "single",
+          "text": "Time of day and light?",
+          "options": [
+            {
+              "label": "Cold overcast daylight",
+              "hint": "Soft, cool, shadowless light from a grey sky.",
+              "recommended": true
+            },
+            {
+              "label": "Fluorescent interior light",
+              "hint": "Flat, slightly green overhead light of an institutional interior."
+            },
+            {
+              "label": "Night, practical lamps",
+              "hint": "Light comes from visible sources; deep shadow."
+            },
+            {
+              "label": "Warm faded memory light",
+              "hint": "For childhood fragments; the exact treatment is yours to approve."
+            }
+          ]
+        },
+        {
+          "id": "visible",
+          "type": "text",
+          "text": "What must be visible in frame, and what must stay out of frame?"
+        },
+        {
+          "id": "objects",
+          "type": "text",
+          "text": "Which objects matter? One per line.",
+          "hint": "Put * in front of an object that must look identical in other shots; it then needs its own image in the library."
+        }
+      ]
+    },
+    {
+      "id": "camera",
+      "title": "Camera",
+      "questions": [
+        {
+          "id": "size",
+          "type": "single",
+          "text": "Shot size?",
+          "options": [
+            {
+              "label": "Medium",
+              "hint": "Carries recognition and fear while keeping some of the place.",
+              "recommended": true
+            },
+            {
+              "label": "Wide",
+              "hint": "Establishes geography; the character is small."
+            },
+            {
+              "label": "Close",
+              "hint": "Face and reaction."
+            },
+            {
+              "label": "Over the shoulder",
+              "hint": "We look with the character."
+            }
+          ]
+        },
+        {
+          "id": "angle",
+          "type": "single",
+          "text": "Angle and height?",
+          "options": [
+            {
+              "label": "Eye level",
+              "hint": "Neutral and believable.",
+              "recommended": true
+            },
+            {
+              "label": "Low"
+            },
+            {
+              "label": "High"
+            },
+            {
+              "label": "From behind",
+              "hint": "Needs a back view of the character in the library."
+            }
+          ]
+        },
+        {
+          "id": "movement",
+          "type": "single",
+          "text": "Camera movement?",
+          "hint": "For a moving camera, say from where to where in the details.",
+          "options": [
+            {
+              "label": "Locked",
+              "hint": "No camera movement. The most reliable to generate and it keeps the event readable.",
+              "recommended": true
+            },
+            {
+              "label": "Slow push in"
+            },
+            {
+              "label": "Follow"
+            },
+            {
+              "label": "Lateral track"
+            },
+            {
+              "label": "Orbit",
+              "hint": "Needs views of the location from both sides."
+            }
+          ]
+        },
+        {
+          "id": "cuts",
+          "type": "single",
+          "text": "Cuts inside the shot?",
+          "options": [
+            {
+              "label": "None, one continuous shot",
+              "hint": "One action, one take.",
+              "recommended": true
+            },
+            {
+              "label": "One hard cut",
+              "hint": "Describe where in the details. Consider making it two shots."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "look",
+      "title": "Look and mood",
+      "questions": [
+        {
+          "id": "mood",
+          "type": "single",
+          "text": "Mood?",
+          "options": [
+            {
+              "label": "Dread",
+              "recommended": true
+            },
+            {
+              "label": "Unease"
+            },
+            {
+              "label": "Panic"
+            },
+            {
+              "label": "Numbness"
+            }
+          ]
+        },
+        {
+          "id": "grade",
+          "type": "single",
+          "text": "Colour grade?",
+          "options": [
+            {
+              "label": "Cold green-grey, low saturation",
+              "hint": "Naturally cold and overcast, not an artificial blue.",
+              "recommended": true
+            },
+            {
+              "label": "Clinical fluorescent cyan"
+            },
+            {
+              "label": "Warm faded memory"
+            }
+          ]
+        },
+        {
+          "id": "light",
+          "type": "text",
+          "text": "Light: what motivates it, how much shadow, are faces readable?"
+        },
+        {
+          "id": "texture",
+          "type": "single",
+          "text": "Texture?",
+          "options": [
+            {
+              "label": "Fine film grain",
+              "recommended": true
+            },
+            {
+              "label": "Clean"
+            },
+            {
+              "label": "Heavy grain"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "continuity",
+      "title": "Continuity",
+      "questions": [
+        {
+          "id": "from_previous",
+          "type": "text",
+          "text": "What do we take over from the previous shot?",
+          "hint": "Position, screen direction, pose, light."
+        },
+        {
+          "id": "to_next",
+          "type": "text",
+          "text": "What must this shot hand to the next one?"
+        },
+        {
+          "id": "first_frame",
+          "type": "image",
+          "text": "Is there an existing image that should be the first frame?"
+        },
+        {
+          "id": "last_frame",
+          "type": "image",
+          "text": "Is there an existing image that should be the last frame?"
+        },
+        {
+          "id": "reject",
+          "type": "text",
+          "text": "What would make a take unusable for you?",
+          "hint": "Your own rejection criteria. The reviewers and take checks use them."
+        }
+      ]
+    }
+  ]
+}
