@@ -17,12 +17,17 @@ from pathlib import Path
 import compose
 from converter import Converter, ConverterError, dangling_links, missing_required
 
+MUSIC_WORKFLOW = "Director - LTX - Music Video.json"
+PACKAGED_MUSIC = Path(__file__).resolve().parents[1] / "workflows" / MUSIC_WORKFLOW
+
 ROLES = {
     "image": {"label": "Images", "what": "characters, locations, objects and frames", "kind": "image", "family": None},
     "video_ltx": {"label": "LTX · first + last frame", "what": "takes that run from a first frame to a last frame",
                   "kind": "first_last", "family": "LTX"},
     "video_ltx_first": {"label": "LTX · first frame", "what": "takes that start from one image and go where the prompt says",
                         "kind": "first", "family": "LTX"},
+    "video_ltx_audio": {"label": "LTX 2.5 · music video", "what": "takes driven by a soundtrack excerpt and an opening frame",
+                        "kind": "first_audio", "family": "LTX"},
     "video_minimax": {"label": "MiniMax · reference pictures", "what": "takes built from reference pictures of people, "
                       "places and objects", "kind": "pictures", "family": "MiniMax H3"},
     "video_minimax_first_last": {"label": "MiniMax · first + last frame", "what": "takes that run from a first frame to a "
@@ -34,10 +39,15 @@ VIDEO_ROLES = [role for role in ROLES if role != "image"]
 MODEL_FAMILY = {"LTX": "LTX", "MiniMax": "MiniMax H3"}   # the model named in a shot plan -> the family of a workflow
 
 
-def recommend(first: bool, last: bool, references: int, model: str | None, healthy: dict) -> dict:
+def recommend(first: bool, last: bool, references: int, model: str | None, healthy: dict, music_video: bool = False) -> dict:
     """Which video job suits a shot, from what it has: frames, reference pictures, and the model its plan names.
     `healthy` says for each job whether its workflow can run. -> {"role", "why", "fallback"}"""
     family = MODEL_FAMILY.get(model or "")
+    if music_video and family != "MiniMax H3":
+        why = "Start with a first frame and choose the soundtrack excerpt this shot should follow."
+        if not healthy.get("video_ltx_audio"):
+            why += " Check the LTX 2.5 music-video workflow in Setup."
+        return {"role": "video_ltx_audio", "why": why, "fallback": False}
     if references and not (first and last):
         kind, why = "pictures", (f"{references} reference picture(s) and no first-and-last frame pair: the model has to "
                                  "take the people and the place from the pictures.")
@@ -268,9 +278,16 @@ class Pipeline:
 
     # ------------------------------------------------------------------ files
     def files(self) -> list[str]:
-        if not self.dir.is_dir():
-            return []
-        return sorted((p.name for p in self.dir.glob("*.json")), key=str.lower)
+        names = {path.name for path in self.dir.glob("*.json")}
+        if PACKAGED_MUSIC.is_file():
+            names.add(MUSIC_WORKFLOW)
+        return sorted(names, key=str.lower)
+
+    def path(self, name: str) -> Path:
+        installed = self.dir / name
+        if name == MUSIC_WORKFLOW and not installed.is_file():
+            return PACKAGED_MUSIC
+        return installed
 
     def _object_info(self):
         try:
@@ -280,10 +297,10 @@ class Pipeline:
 
     def load(self, name: str) -> dict:
         """Converted workflow with everything the checks and the composer need, cached by file time."""
-        path = self.dir / name
+        path = self.path(name)
         stat = path.stat()
         info = self._object_info()
-        key = (stat.st_mtime_ns, stat.st_size, id(info))
+        key = (path, stat.st_mtime_ns, stat.st_size, id(info))
         cached = self._cache.get(name)
         if cached and cached[0] == key:
             return cached[1]
@@ -313,10 +330,12 @@ class Pipeline:
     def chosen(self, role: str) -> str | None:
         """The file the project chose for a role, or the newest file that fits it."""
         name = self.choices.get(role)
-        if name and (self.dir / name).is_file():
+        if name and self.path(name).is_file():
             return name
+        if role == "video_ltx_audio" and self.path(MUSIC_WORKFLOW).is_file():
+            return MUSIC_WORKFLOW
         fitting = self.fitting(role)
-        return max(fitting, key=lambda n: (self.dir / n).stat().st_mtime, default=None)
+        return max(fitting, key=lambda n: self.path(n).stat().st_mtime, default=None)
 
     def family_of(self, name: str) -> str | None:
         try:
@@ -335,7 +354,9 @@ class Pipeline:
         spec = ROLES[role]
         name = self.choices.get(role)
         chosen_by = "you" if name else "Director (newest file that fits)"
-        if name and not (self.dir / name).is_file():
+        if not name and role == "video_ltx_audio" and self.path(MUSIC_WORKFLOW).is_file():
+            chosen_by = "Director (music-video template)"
+        if name and not self.path(name).is_file():
             return self._report(role, name, chosen_by, [("error", f"The workflow file {name} is no longer in ComfyUI's "
                                                          "workflows folder.", "Save it again in ComfyUI, or choose another file here.")])
         name = name or self.chosen(role)
@@ -348,7 +369,7 @@ class Pipeline:
                                                          "Start ComfyUI.")])
         try:
             loaded = self.load(name)
-        except (ValueError, ConverterError, KeyError) as error:
+        except (OSError, ValueError, ConverterError, KeyError) as error:
             return self._report(role, name, chosen_by, [("error", f"The workflow could not be read: {error}",
                                                          "Open it in ComfyUI and save it again.")])
         api, problems = loaded["api"], []
@@ -427,12 +448,16 @@ class Pipeline:
                                     "image loader into a guide node or the model's first and last frame inputs",
                       "first": "one first-frame image from an image loader into a guide node at frame 0 or the model's "
                                "first-frame input, and no last frame",
+                      "first_audio": "a first frame and a soundtrack trim connected to the LTX audio encoder and video output",
                       "pictures": "at least one reference picture from an image loader into the model's reference inputs"}
             problems.append(("error", f"This workflow does not have what {spec['label']} needs: {wanted[spec['kind']]}.",
                              "Rewire it in ComfyUI, or choose a different workflow for this job here."))
         if spec["family"] and kind == spec["kind"] and loaded["generation"]["model_family"] != spec["family"]:
             problems.append(("error", f"This workflow runs {loaded['generation']['model_family']} models, not {spec['family']}.",
                              "Choose a workflow of the right model for this job here."))
+        if role == "video_ltx_audio" and not re.search(r"ltx[-_ ]?2[._-]5", loaded["generation"].get("transformer") or "", re.I):
+            problems.append(("error", "This music-video workflow needs an LTX 2.5 transformer.",
+                             "Choose the packaged LTX 2.5 music-video workflow or bind an installed LTX 2.5 model."))
         if spec["kind"] != "image" and describe["duration"] is None and kind == spec["kind"]:
             problems.append(("warning", "No setting titled 'Duration' was found, so Director cannot change the length of a take.",
                              "Title the duration input node 'Duration' if you want to set it from Director."))
@@ -457,8 +482,10 @@ class Pipeline:
         if kind == "first_last":
             wires += [{"name": "First frame", "ok": "first" in slots}, {"name": "Last frame", "ok": "last" in slots},
                       {"name": "Duration", "ok": describe["duration"] is not None}]
-        elif kind == "first":
+        elif kind in ("first", "first_audio"):
             wires += [{"name": "First frame", "ok": "first" in slots}, {"name": "Duration", "ok": describe["duration"] is not None}]
+            if kind == "first_audio":
+                wires.append({"name": "Soundtrack to conditioning and output", "ok": bool(describe["soundtrack"])})
         elif kind == "pictures":
             wires += [{"name": "Reference pictures", "ok": any(s.startswith("picture") for s in slots)},
                       {"name": "Duration", "ok": describe["duration"] is not None}]

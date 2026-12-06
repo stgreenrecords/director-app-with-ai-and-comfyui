@@ -74,6 +74,15 @@ class PipelineTests(unittest.TestCase):
             (self.dir / name).write_text(json.dumps(api), encoding="utf-8")
         return Flows({"workflows_dir": str(self.dir)}, Comfy(info), choices)
 
+    def test_music_video_recommends_soundtrack_workflow_only_for_that_format(self):
+        ready = {"video_ltx_audio": True, "video_ltx_first": True, "video_minimax_first": True}
+        music = pipeline.recommend(True, False, 0, "LTX", ready, music_video=True)
+        standard = pipeline.recommend(True, False, 0, "LTX", ready)
+        minimax = pipeline.recommend(True, False, 0, "MiniMax", ready, music_video=True)
+        self.assertEqual(music["role"], "video_ltx_audio")
+        self.assertEqual(standard["role"], "video_ltx_first")
+        self.assertEqual(minimax["role"], "video_minimax_first")
+
     def test_image_request_sets_only_text_images_seed_aspect_and_folder(self):
         new = pipeline.set_image_request(IMAGE_API, "35", "a new picture", ["one.png", "two.png"], 77, "9:16", "Proj/assets/x")
         node = new["35"]["inputs"]
@@ -129,9 +138,10 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual((report["status"], report["problems"]), ("ok", []))
 
     def test_video_jobs_are_told_apart_by_model_and_kind(self):
-        self.assertEqual(pipeline.VIDEO_ROLES, ["video_ltx", "video_ltx_first", "video_minimax", "video_minimax_first_last",
+        self.assertEqual(pipeline.VIDEO_ROLES, ["video_ltx", "video_ltx_first", "video_ltx_audio", "video_minimax", "video_minimax_first_last",
                                                 "video_minimax_first"])
-        self.assertEqual({pipeline.ROLES[r]["kind"] for r in pipeline.VIDEO_ROLES}, {"first_last", "first", "pictures"})
+        self.assertEqual({pipeline.ROLES[r]["kind"] for r in pipeline.VIDEO_ROLES},
+                         {"first_last", "first", "first_audio", "pictures"})
         every = {role: True for role in pipeline.VIDEO_ROLES}
         self.assertEqual(pipeline.recommend(True, True, 0, None, every)["role"], "video_ltx")
         self.assertEqual(pipeline.recommend(True, True, 0, "MiniMax", every)["role"], "video_minimax_first_last")

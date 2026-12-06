@@ -47,6 +47,7 @@ from projects import FIRST_PROJECT, Projects, owner as job_owner  # noqa: E402
 import language as language_module  # noqa: E402
 import onboarding as onboarding_module  # noqa: E402
 import story as story_module  # noqa: E402
+import soundtrack  # noqa: E402
 from story import StoryBoard  # noqa: E402
 import takes as takes_module  # noqa: E402
 from takes import TakeInbox  # noqa: E402
@@ -1094,10 +1095,19 @@ def _shot_setup(current, shot_id: str) -> dict:
                               "problem": None if "video" in shot["branches"] else "This workflow has no video branch"}}
     reports = {role: current.pipeline.check(role) for role in VIDEO_ROLES}
     healthy = {role: report["status"] in ("ok", "warning") for role, report in reports.items()}
-    advice = recommend(bool(images["first"]), bool(images["last"]), len(images["references"]), plan.get("model"), healthy)
+    music = current.story.load()["format"].strip().casefold() == "music video"
+    advice = recommend(bool(images["first"]), bool(images["last"]), len(images["references"]), plan.get("model"), healthy, music)
+    saved = current.setups.load(shot_id)
+    audio = None
+    if saved and saved.get("audio"):
+        try:
+            name = soundtrack.selected_name(current.cfg, shot_id, saved["audio"])
+            audio = soundtrack.preview(current.cfg, shot_id, name)
+        except ValueError:
+            pass
     return {"images": images, "model": plan.get("model"), "summary": current.plans.answer(plan["answers"], "summary"),
             "duration": current.plans.answer(plan["answers"], "duration"),
-            "saved": current.setups.load(shot_id), "recommended": advice,
+            "saved": saved, "recommended": advice, "audio": audio,
             "workflows": [{"role": role, "id": f"wf:{role}", "label": JOBS[role]["label"], "kind": JOBS[role]["kind"],
                            "family": JOBS[role]["family"], "file": reports[role]["file"], "ready": healthy[role]}
                           for role in VIDEO_ROLES]}
@@ -1122,6 +1132,17 @@ async def shot_setup_save(shot_id: str, body: dict = Body(...)):
             if body.get("base") != f"installed:{shot_id}":
                 _err(ValueError("Choose this shot's installed workflow"), 409)
             body = {**body, "duration": None}
+        elif body.get("base") == "wf:video_ltx_audio":
+            images = body.get("images")
+            if not isinstance(images, dict) or not isinstance(images.get("first"), str) or not images["first"]:
+                _err(ValueError("Choose a first frame for this shot"), 422)
+            try:
+                current.shelf.path(images["first"])
+            except KeyError:
+                _err(ValueError("The first frame is no longer available"), 409)
+            name = soundtrack.selected_name(current.cfg, shot_id, body.get("audio"))
+            length = await asyncio.to_thread(soundtrack.duration, soundtrack.input_path(current.cfg, name))
+            body = {**body, "duration": length}
         return {"saved": current.setups.save(shot_id, body)}
     except KeyError as e:
         _gone(e)
@@ -1341,8 +1362,13 @@ async def assistant_prompt(body: dict = Body(...)):
         stitch, stitch_skill = await asyncio.to_thread(_stitching, body.get("shot_id"))
     except FileNotFoundError as e:
         _err(e, 409)
+    instruction = str(body.get("instruction") or "")
+    if family == "LTX" and body.get("workflow_kind") == "first_audio":
+        instruction = ("This is an audio-conditioned music-video shot. The soundtrack is already fixed. "
+                       "Describe only visible performance, movement, framing and camera timing. "
+                       "Use any musical cues the director supplied and leave other beats unspecified.\n\n" + instruction)
     request = prompting.prompt_request(family, str(body.get("shot") or ""), images, body.get("duration"),
-                                       str(body.get("instruction") or ""), str(body.get("draft") or ""),
+                                       instruction, str(body.get("draft") or ""),
                                        body.get("other") or {}, guidance + stitch_skill, plan_text,
                                        workspace().cfg.get("project_blurb") or "this project", stitch)
     try:
@@ -1426,6 +1452,8 @@ async def take_generate(body: dict = Body(...)):
             _err(ValueError("Invalid reference picture selection"), 422)
         if body.get("prompt") is not None and not isinstance(body["prompt"], str):
             _err(ValueError("The prompt must be text"), 422)
+        if body.get("audio") is not None and not isinstance(body["audio"], str):
+            _err(ValueError("Choose a soundtrack uploaded for this shot"), 422)
         async with current.queue_lock:
             key, record = _operation(current, "take", body)
             if "result" in record:
@@ -1442,7 +1470,10 @@ async def take_generate(body: dict = Body(...)):
                 if shot_id:
                     try:
                         if current.setups.load(shot_id) == before:
-                            current.setups.save(shot_id, {**body, "count": count})
+                            saved = {**body, "count": count}
+                            if body.get("audio"):
+                                saved["duration"] = jobs[0]["params"]["duration"]
+                            current.setups.save(shot_id, saved)
                         else:
                             warning = "The setup changed during generation. The newer saved setup was kept."
                     except (KeyError, OSError, ValueError):
@@ -1527,6 +1558,9 @@ async def take_base(sha: str, binding: str | None = None):
     files = [entry["file"] for entry in base["generation"].get("inputs") or []]
     for slot in info["slots"]:
         slot["url"] = f"/api/takes/{sha}/input/{files.index(slot['file'])}" if slot["exists"] else None
+    if info["kind"] == "first_audio" and base.get("shot_id"):
+        name = info["soundtrack"]["file"]
+        info["audio"] = await asyncio.to_thread(soundtrack.preview, workspace().cfg, base["shot_id"], name)
     return {**info, "shot": base["shot"], "name": base["name"], "paid": paid_nodes(base["api"], info)}
 
 
@@ -1576,6 +1610,53 @@ async def image_upload(request: Request, filename: str):
         except Exception as e:  # ComfyUI offline etc.
             _err(ValueError(f"Could not store the image in ComfyUI's input folder: {e}"), 409)
     return {"token": f"input:{stored}", "name": name}
+
+
+@app.post("/api/audio/upload")
+async def upload_soundtrack(request: Request, shot_id: str, filename: str):
+    import tempfile
+
+    current = workspace()
+    try:
+        current.inbox.sequence_shot(shot_id)
+    except KeyError as e:
+        _gone(e)
+    name = Path(filename.replace("\\", "/")).name
+    suffix = Path(name).suffix.lower()
+    if suffix not in soundtrack.AUDIO_EXT:
+        _err(ValueError("Choose a WAV, MP3, FLAC, M4A, Ogg, Opus or AAC audio file"), 422)
+    stem = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(name).stem).strip("._-")[:96] or "soundtrack"
+    digest, size = hashlib.sha256(), 0
+    with tempfile.TemporaryDirectory(prefix="director_audio_") as temporary:
+        path = Path(temporary) / f"clip{suffix}"
+        with path.open("wb") as file:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > soundtrack.MAX_UPLOAD:
+                    _err(ValueError("The soundtrack exceeds the 100 MB upload limit"), 413)
+                digest.update(chunk)
+                file.write(chunk)
+        try:
+            length = await asyncio.to_thread(soundtrack.duration, path)
+        except ValueError as e:
+            _err(e, 422)
+        group = soundtrack.folder(current.cfg, shot_id)
+        try:
+            stored = await DIRECTOR.comfy.upload_audio(path, f"{digest.hexdigest()[:16]}_{stem}{suffix}", group)
+        except Exception as e:
+            _err(ValueError(f"Could not store the soundtrack in ComfyUI's input folder: {e}"), 409)
+    return {"token": f"soundtrack:{Path(stored).name}", "name": name, "duration": length}
+
+
+@app.get("/api/audio/file")
+async def soundtrack_file(shot_id: str, token: str):
+    current = workspace()
+    try:
+        current.inbox.sequence_shot(shot_id)
+        name = soundtrack.selected_name(current.cfg, shot_id, token)
+        return FileResponse(soundtrack.input_path(current.cfg, name))
+    except (KeyError, ValueError) as e:
+        _err(e, 404)
 
 
 @app.get("/api/takes/{sha}")

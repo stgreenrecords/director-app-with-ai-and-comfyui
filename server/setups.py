@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from store import _atomic_write
 
-KEYS = ("base", "prompt", "duration", "images", "pictures", "count", "shown", "bindings")
+KEYS = ("base", "prompt", "duration", "images", "pictures", "audio", "count", "shown", "bindings")
 
 
 class ShotSetups:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import random
 import secrets
 import shutil
@@ -16,6 +17,7 @@ from native_bridge import NativeBridge
 from converter import ConverterError
 from store import AssetStore, IMAGE_EXT, VIDEO_EXT, JsonFile, State, make_thumb, safe_copy
 from projects import owner
+import soundtrack
 from references import ReferenceCatalog
 from workflows import ROLE_LABELS, ROLES, UPSTREAM, BlockedError, Branch, ShotWorkflow, WorkflowLibrary
 
@@ -375,6 +377,8 @@ class Director:
         import compose
         self.bridge.require()
         if inbox.workflow_source is not None:
+            if body.get("audio"):
+                raise BlockedError("Live soundtrack uploads use the music-video workflow in a story-sequence project")
             return await self._queue_installed_takes(inbox, shelf, body)
         base_id = str(body.get("base") or "")
         if base_id.startswith("wf:"):
@@ -407,7 +411,25 @@ class Director:
             raise BlockedError("Number of takes must be a whole number") from None
         if not 1 <= count <= 30:
             raise BlockedError("Queue between 1 and 30 takes at a time")
+        shot_id = body.get("shot_id") or None
+        audio, duration = None, body.get("duration")
+        if info["kind"] == "first_audio":
+            inbox.sequence_shot(shot_id)
+            if not body.get("audio"):
+                raise BlockedError("Provide a pre-cut soundtrack for this shot")
+            try:
+                audio = soundtrack.selected_name(inbox.cfg, shot_id, body["audio"])
+                length = await asyncio.to_thread(soundtrack.duration, soundtrack.input_path(inbox.cfg, audio))
+                if duration not in (None, "") and not math.isclose(float(duration), length, abs_tol=0.001):
+                    raise ValueError("The music-video shot uses the full duration of its supplied soundtrack")
+            except (TypeError, ValueError) as e:
+                raise BlockedError(str(e)) from e
+            duration = length
+        elif body.get("audio"):
+            raise BlockedError("Choose the music-video workflow to use a soundtrack")
         try:
+            if info["kind"] == "first_audio" and (first_frame := (body.get("images") or {}).get("first")):
+                shelf.path(first_frame)
             images = {slot: await self._shelf_input(shelf, token) for slot, token in (body.get("images") or {}).items() if token}
             pictures = None
             if body.get("pictures") is not None:
@@ -419,7 +441,6 @@ class Director:
             if not replaced and not slot["exists"]:
                 raise BlockedError(f"The {slot['slot']} image of this take ({slot['file']}) is no longer in ComfyUI's "
                                    "input folder. Choose an image for it.")
-        shot_id = body.get("shot_id") or None
         shot = base["shot"]
         model = (info["family"] or "take").split()[0]
         prefix = f"{inbox.prefix}/unsorted/{model}"
@@ -436,8 +457,9 @@ class Director:
         jobs = []
         for _ in range(count):
             try:
-                new_api, record = compose.compose(api, generation, prompt=prompt, duration=body.get("duration"),
-                                                  images=images or None, pictures=pictures, prefix=prefix, bindings=bindings)
+                new_api, record = compose.compose(api, generation, prompt=prompt, duration=duration,
+                                                  images=images or None, pictures=pictures, prefix=prefix, bindings=bindings,
+                                                  audio=audio)
             except compose.ComposeError as e:
                 raise BlockedError(str(e)) from e
             job = {"id": secrets.token_hex(6), "kind": "take", "shot_key": "TAKES", "shot": shot, "shot_id": shot_id, "role": "video",

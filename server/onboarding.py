@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from pipeline import MUSIC_WORKFLOW
 
 APP = Path(__file__).resolve().parent.parent
 STATES = ("pending", "running", "done", "failed", "needs_user", "skipped", "later")
@@ -51,8 +52,8 @@ STEPS = [
     {"id": "comfy_account", "title": "ComfyUI account for paid image models", "blocking": False,
      "what": "Image models such as Nano Banana run as ComfyUI API nodes and use your ComfyUI credits."},
     {"id": "workflows", "title": "Workflows for images and video", "blocking": False,
-     "what": "Director's six workflows are copied into ComfyUI (images, LTX from a first and last frame, LTX from a "
-             "first frame, MiniMax from reference pictures, from a first and last frame, from a first frame) and "
+     "what": "Director's seven workflows are copied into ComfyUI (images, LTX from a first and last frame, LTX from a "
+             "first frame, LTX music video, and three MiniMax routes) and "
              "checked: their nodes and models must be installed in ComfyUI."},
     {"id": "face_models", "title": "Face models for the take check", "blocking": False,
      "what": "Two small OpenCV models that compare faces in generated takes with your character sheets."},
@@ -75,6 +76,7 @@ PACKAGED_WORKFLOWS = {
     "image": "Director - Images - Nano Banana Pro.json",
     "video_ltx": "Director - LTX - First and Last Frame.json",
     "video_ltx_first": "Director - LTX - First Frame.json",
+    "video_ltx_audio": MUSIC_WORKFLOW,
     "video_minimax": "Director - MiniMax - Reference Pictures.json",
     "video_minimax_first_last": "Director - MiniMax - First and Last Frame.json",
     "video_minimax_first": "Director - MiniMax - First Frame.json",

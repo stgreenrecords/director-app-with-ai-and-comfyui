@@ -4,7 +4,8 @@
 
 const gen = { bases: [], base: null, info: null, images: [], prompts: {}, manual: false, source: null, busy: false,
   recommended: null, model: null };
-const KIND_TEXT = { first_last: "first + last frame", first: "first frame only", pictures: "reference pictures", fixed: "fixed inputs" };
+const KIND_TEXT = { first_last: "first + last frame", first: "first frame only", first_audio: "first frame and soundtrack",
+  pictures: "reference pictures", fixed: "fixed inputs" };
 const ROLE_TEXT = { first: "First frame", last: "Last frame", ref: "Reference" };
 const ACTIVE = ["awaiting_client", "client_submitting", "queued", "running", "cancelling"];
 
@@ -46,6 +47,8 @@ async function openGenerate(fromSha, shotId) {
   gen.images = [];
   gen.prompts = {};
   gen.info = null;
+  gen.audio = null;
+  $("#gen-audio-file").value = "";
   let templates, fixedSetup;
   try {
     if (installed) {
@@ -92,6 +95,7 @@ async function openGenerate(fromSha, shotId) {
       gen.model = setup.model;
       const saved = setup.saved;
       if (saved && gen.bases.some(base => base.id === saved.base)) {
+        if (setup.audio) gen.audio = {...setup.audio, shot: shotId};
         // what this shot was last set up with: its own workflow, prompt, images and number of takes
         gen.images = saved.pictures ? saved.pictures.map(token => item({ token, name: named(token) }, "ref"))
           : Object.entries(saved.images || {}).map(([role, token]) => item({ token, name: named(token) }, role));
@@ -99,7 +103,7 @@ async function openGenerate(fromSha, shotId) {
         if (!chosen.problem) { first = chosen; gen.manual = true; gen.bindings = saved.bindings || {}; }
         if (saved.prompt) gen.prompts[chosen.family] = saved.prompt;
         if (saved.count) $("#gen-count").value = saved.count;
-        if (saved.duration && !installed) setTimeout(() => { $("#gen-duration").value = saved.duration; }, 0);
+        if (saved.duration && !installed && !setup.audio) setTimeout(() => { $("#gen-duration").value = saved.duration; }, 0);
       } else {
         gen.images = [...(installed ? [] : setup.images.references.map(image => item(image, "ref"))),
           ...(setup.images.first ? [item(setup.images.first, "first")] : []), ...(setup.images.last ? [item(setup.images.last, "last")] : [])].slice(0, 5);
@@ -138,6 +142,7 @@ async function selectBase(id, first, bindings = {}) {
       token: `input:${slot.file}`, name: slot.file, url: slot.url, missing: !slot.exists,
       role: slot.slot === "first" ? "first" : slot.slot === "last" ? "last" : "ref" }));
     gen.prompts[info.family] = info.prompt || "";
+    if (info.audio && $("#gen-shot").value) gen.audio = {...info.audio, shot: $("#gen-shot").value};
   }
   if (info.duration_locked) {
     for (const slot of info.slots) {
@@ -148,7 +153,7 @@ async function selectBase(id, first, bindings = {}) {
     }
   }
   if (first || !$("#gen-duration").value || bindings.duration) $("#gen-duration").value = info.duration ?? "";
-  $("#gen-duration").disabled = info.duration === null || Boolean(info.duration_locked);
+  $("#gen-duration").disabled = info.duration === null || Boolean(info.duration_locked) || info.kind === "first_audio";
   $("#gen-prompt").value = gen.prompts[info.family] ?? (info.duration_locked ? info.prompt || "" : "");
   renderGenerate();
 }
@@ -163,6 +168,10 @@ function suggestion() {
     const usable = gen.bases.filter(base => base.kind === kind && !base.problem && String(base.id).startsWith("wf:"));
     return usable.find(base => base.family === family) || usable[0] || null;
   };
+  if (gen.info?.kind === "first_audio" || gen.recommended?.role === "video_ltx_audio") {
+    return { kind: "first_audio", base: pick("first_audio"),
+      text: "Use a first frame and a pre-cut soundtrack for this shot." };
+  }
   let kind = null, why = "";
   if (!gen.images.length) return { kind: null, base: null, text: "Add the images for this shot. Director recommends a workflow from the frames and reference pictures it has." };
   if (refs > 0 || gen.images.length > 2) { kind = "pictures"; why = `${gen.images.length} image(s), ${refs} of them reference(s): only MiniMax takes reference pictures. LTX and the frame workflows use a first and a last frame.`; }
@@ -185,6 +194,7 @@ function usage(index) {
 
 function renderGenerate() {
   paintBindings();
+  paintSoundtrack();
   const info = gen.info;
   const base = gen.bases.find(item => item.id === gen.base);
   $("#gen-from").textContent = [base?.note, `Workflow type: ${info.family || "unknown model"} · ${KIND_TEXT[info.kind]}`].filter(Boolean).join(" · ");
@@ -233,13 +243,66 @@ function renderGenerate() {
   const planned = gen.recommended?.why && !gen.source && !gen.images.length ? ` ${gen.recommended.why}` : "";
   $("#gen-suggest").textContent = info.kind === "fixed" ? "" : hint.text + (differs && gen.manual ? ` You chose ${chosen.label}; that is your call.` : "") + planned;
   $("#gen-prompt-for").textContent = `for ${info.family || "this model"}`;
-  $("#gen-prompt-hint").textContent = info.family === "MiniMax H3"
+  $("#gen-prompt-hint").textContent = info.kind === "first_audio"
+    ? "Describe the visible performance, camera and pacing through the supplied music. The clip supplies the soundtrack."
+    : info.family === "MiniMax H3"
     ? "MiniMax: name each image as <Picture N> in the order shown above and say what it supplies (identity, environment, start composition)."
     : info.family === "LTX" ? "LTX: one present-tense paragraph. Describe each character's look, the action in order, the camera, then the ending composition." : "";
   $("#gen-example").hidden = Boolean(gen.source) || !info.prompt;
   $("#gen-suggestion").hidden = true;
   if (typeof paintAssist === "function") paintAssist();
   validateGenerate();
+}
+
+function paintSoundtrack() {
+  const music = gen.info.kind === "first_audio";
+  $("#gen-soundtrack").hidden = !music;
+  const preview = $("#gen-audio-preview");
+  if (!music) { preview.pause(); return; }
+  const shot = $("#gen-shot").value;
+  const clip = gen.audio?.shot === shot ? gen.audio : null;
+  $("#gen-duration").value = clip ? Number(clip.duration.toFixed(3)) : "";
+  $("#gen-audio-file").disabled = !shot || Boolean(gen.audioUpload);
+  $("#gen-audio-status").textContent = gen.audioUpload ? "Uploading soundtrack…"
+    : clip ? `${clip.name} · ${clip.duration.toFixed(2)} seconds`
+    : "Cut the audio for this shot before uploading. The full clip sets the duration.";
+  preview.hidden = !clip;
+  if (clip) {
+    const url = projectPath(`/api/audio/file?shot_id=${encodeURIComponent(shot)}&token=${encodeURIComponent(clip.token)}`);
+    if (preview.src !== url) preview.src = url;
+  } else if (preview.hasAttribute("src")) {
+    preview.pause();
+    preview.removeAttribute("src");
+    preview.load();
+  }
+}
+
+async function uploadSoundtrack(file) {
+  const shot = $("#gen-shot").value;
+  if (!shot || gen.info?.kind !== "first_audio" || gen.audioUpload) return;
+  const upload = {};
+  gen.audioUpload = upload;
+  paintSoundtrack();
+  validateGenerate();
+  try {
+    const query = new URLSearchParams({ shot_id: shot, filename: file.name });
+    const response = await fetch(projectPath(`/api/audio/upload?${query}`), {
+      method: "POST", headers: {"X-Director-Request": "1"}, body: file
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || response.statusText);
+    if (gen.audioUpload === upload && $("#gen").open && $("#gen-shot").value === shot) {
+      gen.audio = {...data, shot};
+    }
+  } catch (error) {
+    toast(error.message, "err");
+  } finally {
+    if (gen.audioUpload === upload) gen.audioUpload = null;
+    if (gen.info && $("#gen").open) {
+      paintSoundtrack();
+      validateGenerate();
+    }
+  }
 }
 
 function paintBindings() {
@@ -292,16 +355,21 @@ function validateGenerate() {
   if (!gen.source && !$("#gen-shot").value) problems.push("Choose the shot these takes are for.");
   if (!$("#gen-prompt").value.trim()) problems.push("Write the prompt.");
   if (info.kind === "first_last" && !(has("first") && has("last"))) problems.push("This workflow needs a first and a last frame image.");
-  if (info.kind === "first" && !has("first")) problems.push("This workflow needs a first frame image.");
+  if (["first", "first_audio"].includes(info.kind) && !has("first")) problems.push("This workflow needs a first frame image.");
+  if (info.kind === "first_audio") {
+    const shot = $("#gen-shot").value;
+    if (!shot || gen.audio?.shot !== shot) problems.push("Choose this shot's pre-cut soundtrack.");
+  }
   if (info.kind === "pictures" && !gen.images.length) problems.push("Add at least one reference picture.");
   if (info.kind !== "fixed" && gen.images.some((image, index) => image.missing && usage(index).used)) problems.push("Replace the image that is no longer on disk.");
   const box = $("#gen-blocked");
   box.hidden = !problems.length;
   box.textContent = problems.join(" ");
   const count = Number($("#gen-count").value) || 0;
-  $("#gen-go").disabled = problems.length > 0 || gen.busy || count < 1;
+  $("#gen-go").disabled = problems.length > 0 || gen.busy || Boolean(gen.audioUpload) || count < 1;
   $("#gen-save").hidden = Boolean(gen.source) || !$("#gen-shot").value || $("#gen-shot").value === "__new";
-  $("#gen-save").disabled = gen.busy || !$("#gen-prompt").value.trim();
+  $("#gen-save").disabled = gen.busy || !$("#gen-prompt").value.trim()
+    || (info.kind === "first_audio" && (problems.length > 0 || Boolean(gen.audioUpload)));
   $("#gen-go").textContent = gen.busy ? "Queuing…" : `Queue ${count} take${count === 1 ? "" : "s"}`;
   return !problems.length;
 }
@@ -311,6 +379,7 @@ function generateBody() {
   const body = { base: gen.base, shot_id: $("#gen-shot").value || null, count: Number($("#gen-count").value),
     prompt: $("#gen-prompt").value, duration: $("#gen-duration").disabled ? null : $("#gen-duration").value || null,
     provider: $("#assistant").value, bindings: gen.bindings };
+  if (info.kind === "first_audio") body.audio = gen.audio?.token;
   if (info.kind === "pictures") body.pictures = gen.images.map(image => image.token);
   else if (info.kind !== "fixed") {
     body.images = {};
@@ -420,6 +489,12 @@ function renderQueue() {
 // ---------------------------------------------------------------- wiring
 $("#btn-new").onclick = () => openGenerate();
 $("#gen-close").onclick = () => { rememberPrompt(); $("#gen").close(); };
+$("#gen").addEventListener("close", () => $("#gen-audio-preview").pause());
+$("#gen-audio-file").onchange = event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) uploadSoundtrack(file);
+};
 $("#gen-base").onchange = event => { gen.manual = true; selectBase(event.target.value); };
 $("#gen-go").onclick = queueGenerate;
 $("#gen-example").onclick = () => { $("#gen-prompt").value = gen.info.prompt || ""; validateGenerate(); };
@@ -432,6 +507,7 @@ $("#gen-shot").onchange = async () => {
     if (answer) { try { created = await api("/api/sequence", { name: answer.name }); await load(); } catch (error) { toast(error.message, "err"); } }
     fillShots(created?.id || "");
   }
+  if (gen.info.kind === "first_audio") paintSoundtrack();
   validateGenerate();
   if (gen.source) return;
   const saved = savedPrompts()[$("#gen-shot").value];

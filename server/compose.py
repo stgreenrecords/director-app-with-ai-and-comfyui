@@ -91,6 +91,33 @@ def _selected(options: list[str], bindings: dict, key: str):
     return options[0] if len(options) == 1 else None
 
 
+def _soundtrack(graph: dict) -> dict | None:
+    """Find one source shared by the LTX audio encoder and the video's audio output."""
+    for trim_id, trim in graph.items():
+        if trim.get("class_type") != "TrimAudioDuration":
+            continue
+        inputs = trim["inputs"]
+        source = inputs.get("audio")
+        if not is_link(source):
+            continue
+        audio_node = str(source[0])
+        loader = graph.get(audio_node, {})
+        if loader.get("class_type") != "LoadAudio":
+            continue
+        consumers = {node["class_type"] for node in graph.values()
+                     if (node.get("inputs") or {}).get("audio") == [trim_id, 0]}
+        if not {"LTXVAudioVAEEncode", "CreateVideo"} <= consumers:
+            continue
+        start = _literal_owner(graph, trim_id, "start_index")
+        duration = _literal_owner(graph, trim_id, "duration")
+        if not start or not duration or duration[1] != "value":
+            continue
+        return {"node": audio_node, "file": loader["inputs"].get("audio") or "",
+                "start_node": start[0], "start_key": start[1], "duration_node": duration[0],
+                "start": graph[start[0]]["inputs"].get(start[1], 0)}
+    return None
+
+
 def describe(api: dict, generation: dict, bindings: dict | None = None) -> dict:
     """What can be changed on this base and its current values."""
     bindings = bindings or {}
@@ -105,7 +132,8 @@ def describe(api: dict, generation: dict, bindings: dict | None = None) -> dict:
     prompt_nodes = list(dict.fromkeys(str(p["node"]) for p in positive))
     prompt = _selected(prompt_nodes, bindings, "prompt")
     main = next((p for p in positive if str(p["node"]) == prompt), None)
-    duration_nodes = titled(graph, r"\bduration\b")
+    soundtrack = _soundtrack(graph)
+    duration_nodes = [soundtrack["duration_node"]] if soundtrack else titled(graph, r"\bduration\b")
     duration = _selected(duration_nodes, bindings, "duration")
     picture_nodes = [node_id for node_id, node in graph.items()
                      if any(key.startswith(REFERENCE_PREFIX) for key in node.get("inputs") or {})]
@@ -129,8 +157,11 @@ def describe(api: dict, generation: dict, bindings: dict | None = None) -> dict:
         matching = list(dict.fromkeys(str(slot["node"]) for slot in slots if slot["slot"] == name))
         indices[name] = matching
         selections[name] = _selected(matching, bindings, name)
-    slots = [slot for slot in slots if str(slot["node"]) == selections[slot["slot"]]]
-    if picture_nodes:
+    slots = list({(slot["slot"], str(slot["node"])): slot
+                  for slot in slots if str(slot["node"]) == selections[slot["slot"]]}.values())
+    if soundtrack and "first" in names:
+        kind = "first_audio"
+    elif picture_nodes:
         kind = "pictures"
     elif {"first", "last"} <= names:
         kind = "first_last"
@@ -142,12 +173,12 @@ def describe(api: dict, generation: dict, bindings: dict | None = None) -> dict:
                      for node in nodes] for key, nodes in indices.items() if nodes}
     return {"kind": kind, "prompt": main["text"] if main else None, "prompt_node": prompt,
             "slots": sorted(slots, key=lambda s: s["slot"]), "duration": graph[duration]["inputs"]["value"] if duration else None,
-            "seeds": len(seed_slots(graph)), "family": generation.get("model_family"),
+            "seeds": len(seed_slots(graph)), "family": generation.get("model_family"), "soundtrack": soundtrack,
             "binding_options": options, "bindings": {key: value for key, value in selections.items() if value is not None}}
 
 
 def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=None, images=None, pictures=None,
-            prefix=None, bindings=None) -> tuple[dict, dict]:
+            prefix=None, bindings=None, audio=None) -> tuple[dict, dict]:
     """-> (new API prompt, record of what was set). `images` maps slot ("first"/"last") to a ComfyUI input
     name; `pictures` is the full ordered list of ComfyUI input names for a reference-picture workflow."""
     info = describe(api, generation, bindings)
@@ -183,17 +214,27 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
         node_id = chosen.get("duration")
         if not node_id:
             raise ComposeError("This workflow has no Duration setting that Director can change")
-        current = new[node_id]["inputs"]["value"]
+        duration_node = new[node_id]
+        current = duration_node["inputs"]["value"]
         try:
             value = float(duration)
         except (ValueError, TypeError) as error:
             raise ComposeError("Give a numeric duration in seconds") from error
         if not math.isfinite(value) or value <= 0 or value > 30:
             raise ComposeError("Duration must be between 0 and 30 seconds")
-        if isinstance(current, int) and not value.is_integer():
+        whole_seconds = isinstance(current, int) and not duration_node["class_type"].startswith("PrimitiveFloat")
+        if whole_seconds and not value.is_integer():
             raise ComposeError("This workflow requires a whole number of seconds")
-        new[node_id]["inputs"]["value"] = int(value) if isinstance(current, int) else value
+        duration_node["inputs"]["value"] = int(value) if whole_seconds else value
         record["duration"] = new[node_id]["inputs"]["value"]
+
+    soundtrack = info["soundtrack"]
+    if audio is not None:
+        if info["kind"] != "first_audio":
+            raise ComposeError("This workflow does not accept a soundtrack")
+        new[soundtrack["node"]]["inputs"]["audio"] = audio
+        new[soundtrack["start_node"]]["inputs"][soundtrack["start_key"]] = 0.0
+        record["audio"] = audio
 
     by_slot = {slot["slot"]: slot for slot in info["slots"]}
     for slot, name in (images or {}).items():

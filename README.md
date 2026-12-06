@@ -58,7 +58,7 @@ The first start opens the guided setup instead of the app.
    | ComfyUI's folders | Reads them from ComfyUI and writes them into Director's settings |
    | Director bridge | Copies the extension into ComfyUI; asks you to restart ComfyUI once |
    | ComfyUI account | Asks whether you are signed in (for paid image models) |
-   | Workflows | Copies the six workflows into ComfyUI and checks nodes and models |
+   | Workflows | Copies the seven workflows into ComfyUI and checks nodes and models |
    | Face models | Offers a 37 MB download for comparing faces in takes |
    | First project | Asks for a name and a folder |
    | Working language | Asks which language you want |
@@ -85,7 +85,9 @@ After upgrading an existing installation, use **Install or repair the ComfyUI br
 
 ## Workflows
 
-Six workflows ship with Director and are installed into ComfyUI by the setup: see [workflows/README.md](workflows/README.md). You can change them in ComfyUI or use your own; choose them per job on the Setup page.
+Seven workflows ship with Director. See [the workflow list](workflows/README.md). You can change the installed copies in ComfyUI or select a custom workflow per job on the Setup page.
+
+For a **Music video** in the story sequence, Director recommends **LTX 2.5 · music video**. For each shot, choose a first frame and upload the pre-cut audio clip for that shot. You decide the cut before upload. Director uses the full clip, shows its duration and lets you preview it before queueing.
 
 ## Skills
 

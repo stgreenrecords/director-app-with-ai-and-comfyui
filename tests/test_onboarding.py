@@ -169,7 +169,8 @@ class SetupTests(unittest.TestCase):
         mine = target / onboarding.PACKAGED_WORKFLOWS["video_ltx"]
         mine.write_text('{"mine": true}', encoding="utf-8")
         result = self.do("install_workflows")
-        self.assertEqual(len(result["copied"]), 5)
+        self.assertEqual(len(result["copied"]), len(onboarding.PACKAGED_WORKFLOWS) - 1)
+        self.assertIn(onboarding.PACKAGED_WORKFLOWS["video_ltx_audio"], result["copied"])
         self.assertEqual(result["already_there_and_changed_kept"], [mine.name])
         self.assertEqual(mine.read_text(encoding="utf-8"), '{"mine": true}')
         for name in onboarding.PACKAGED_WORKFLOWS.values():

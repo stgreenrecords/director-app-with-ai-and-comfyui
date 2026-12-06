@@ -13,7 +13,7 @@ Everything Director needs, and who takes care of it. The installer handles the f
 | 5 | ComfyUI's folders written into Director's settings | Yes | Setup |
 | 6 | Director bridge extension in ComfyUI | Yes, for generating | Setup copies it; you restart ComfyUI once |
 | 7 | ComfyUI account with credits | Only for paid image models | You, inside ComfyUI |
-| 8 | Workflows for images and video | For generating | Setup copies six workflows and checks them |
+| 8 | Workflows for images and video | For generating | Setup copies seven workflows and checks them |
 | 9 | Model files for LTX and MiniMax in ComfyUI | For local video | You, from ComfyUI's download prompts |
 | 10 | Face models for the take check (37 MB) | Optional | Setup downloads them if you agree |
 | 11 | A first project (name and folder) | Yes | Setup asks you |
@@ -92,7 +92,7 @@ If you change the port after the setup, run the guided setup again (Setup page, 
 
 - **Director bridge** (`custom_nodes/Director_Bridge`): a small extension. Director prepares each job and hands it to your open ComfyUI window, which queues it the normal way with the account you are signed in to. That is why Director needs no API key and stores no credentials. ComfyUI loads extensions at start, so restart ComfyUI once after the setup and keep its window open while you generate (it may be minimised).
 - **Account and credits:** the image workflow uses a paid API node (Nano Banana Pro). Sign in inside ComfyUI. Director cannot see your balance.
-- **Workflows:** six files, described in [workflows/README.md](workflows/README.md).
+- **Workflows.** Seven files described in [workflows/README.md](workflows/README.md).
 - **Models:** open each video workflow in ComfyUI once and download what it lists as missing.
 
 ## Where Director keeps things

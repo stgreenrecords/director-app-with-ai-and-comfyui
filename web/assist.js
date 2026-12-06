@@ -48,7 +48,8 @@ async function writePrompt() {
   $("#gen-suggestion").hidden = true;
   try {
     const result = await api("/api/assistant/prompt", {
-      provider: $("#assistant").value, family, shot_id: $("#gen-shot").value || null, shot: $("#gen-shot").value ? $("#gen-shot").selectedOptions[0].textContent : "", images,
+      provider: $("#assistant").value, family, workflow_kind: gen.info.kind,
+      shot_id: $("#gen-shot").value || null, shot: $("#gen-shot").value ? $("#gen-shot").selectedOptions[0].textContent : "", images,
       duration: $("#gen-duration").value || null, instruction: $("#gen-instruction").value,
       draft: $("#gen-prompt").value, other: other ? { family: other[0], text: other[1] } : null });
     $("#gen-sug-head").textContent = `Suggested by ${providerLabel()} using ${result.guidance.length ? result.guidance.join(", ") : "no guidance files"}. Nothing changes until you press Use.`;

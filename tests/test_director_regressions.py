@@ -1,12 +1,14 @@
 """Integration regressions with temporary projects and stubbed ComfyUI and assistants."""
 import asyncio
 import importlib.util
+import io
 import json
 import os
 import sys
 import tempfile
 import threading
 import time
+import wave
 from types import SimpleNamespace
 import unittest
 from pathlib import Path
@@ -18,6 +20,7 @@ APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP / "server"))
 
 from director import Director
+from pipeline import MUSIC_WORKFLOW, Pipeline
 
 
 class DirectorRegressions(unittest.IsolatedAsyncioTestCase):
@@ -270,6 +273,94 @@ class DirectorRegressions(unittest.IsolatedAsyncioTestCase):
         claimed = await director.claim_native_job("frontend")
         self.assertEqual(claimed["job_id"], job["id"])
         self.assertEqual(set(claimed["output"]), {"10", "20"})
+
+    async def test_music_video_uses_one_full_pre_cut_clip_per_shot(self):
+        source = self.add_shot("Opening performance")
+        neighbour = self.add_shot("Next angle")
+        widgets = {
+            "LoadImage": ("image", "STRING"),
+            "LoadAudio": ("audio", "STRING"),
+            "PrimitiveStringMultiline": ("value", "STRING"),
+            "PrimitiveFloat": ("value", "FLOAT"),
+            "PrimitiveBoolean": ("value", "BOOLEAN"),
+            "RandomNoise": ("noise_seed", "INT"),
+            "SaveVideo": ("filename_prefix", "STRING"),
+            "UNETLoader": ("unet_name", "STRING"),
+            "ComfyMathExpression": ("expression", "STRING"),
+        }
+        definitions = {kind: {"input": {"required": {name: [widget, {}]}}}
+                       for kind, (name, widget) in widgets.items()}
+        pipeline = Pipeline(self.first.cfg, SimpleNamespace(object_info=lambda: definitions))
+        self.assertEqual(pipeline.chosen("video_ltx_audio"), MUSIC_WORKFLOW)
+        loaded = pipeline.load(MUSIC_WORKFLOW)
+        self.assertEqual(loaded["describe"]["kind"], "first_audio")
+        self.assertTrue(loaded["describe"]["soundtrack"])
+        self.assertFalse(any("API" in node["class_type"] for node in loaded["api"].values()))
+        request = {"base": "wf:video_ltx_audio", "shot_id": source, "count": 1,
+                   "prompt": "The camera tracks the performer sideways."}
+        first_frame = Path(self.first.cfg["comfy_input_dir"]) / "opening.png"
+        first_frame.parent.mkdir(parents=True)
+        first_frame.write_bytes(b"fixture path for first-frame binding")
+        self.main.DIRECTOR.bridge.heartbeat("frontend", False)
+        def wav_samples(frames):
+            with io.BytesIO() as raw:
+                with wave.open(raw, "wb") as file:
+                    file.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                    file.writeframes(bytes(frames * 2))
+                return raw.getvalue()
+
+        samples = wav_samples(98880)
+
+        async def store(path, name, subfolder):
+            relative = f"{subfolder}/{name}"
+            destination = first_frame.parent / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(path.read_bytes())
+            return relative
+
+        upload = AsyncMock(side_effect=store)
+        with patch.object(self.main.DIRECTOR.comfy, "upload_audio", upload), \
+                patch.object(self.first.pipeline, "require", return_value=loaded), \
+                patch.object(self.main.DIRECTOR, "paid_nodes", return_value=[]):
+            missing = await self.client.post("/api/takes/generate", json=request)
+            self.assertEqual(missing.status_code, 409)
+            self.assertIn("pre-cut soundtrack", missing.text)
+            long_clip = await self.client.post(f"/api/audio/upload?shot_id={source}&filename=whole-track.wav",
+                                               content=wav_samples(31 * 24000))
+            self.assertEqual(long_clip.status_code, 422)
+            self.assertIn("pre-cut soundtrack", long_clip.text)
+            result = await self.client.post(f"/api/audio/upload?shot_id={source}&filename=opening.wav", content=samples)
+            self.assertEqual(result.status_code, 200, result.text)
+            clip = result.json()
+            self.assertAlmostEqual(clip["duration"], 4.12)
+            preview = await self.client.get("/api/audio/file", params={"shot_id": source, "token": clip["token"]})
+            self.assertEqual(preview.content, samples)
+            foreign = await self.client.get("/api/audio/file", params={"shot_id": neighbour, "token": clip["token"]})
+            self.assertEqual(foreign.status_code, 404)
+            missing_frame = await self.client.post("/api/takes/generate", json={**request, "audio": clip["token"]})
+            self.assertEqual(missing_frame.status_code, 409)
+            complete = {**request, "audio": clip["token"], "images": {"first": "input:opening.png"}}
+            wrong_duration = await self.client.post("/api/takes/generate", json={**complete, "duration": 3})
+            self.assertEqual(wrong_duration.status_code, 409)
+            response = await self.client.post("/api/takes/generate", json=complete)
+        upload.assert_awaited_once()
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = self.first.setups.load(source)
+        self.assertEqual(saved["audio"], clip["token"])
+        self.assertAlmostEqual(saved["duration"], clip["duration"])
+        claimed = await self.main.DIRECTOR.claim_native_job("frontend")
+        graph = claimed["output"]
+        nodes = {node["class_type"]: (node_id, node["inputs"]) for node_id, node in graph.items()}
+        first = nodes["LoadImage"][1]
+        self.assertEqual(first["image"], "opening.png")
+        trim_id, trim = nodes["TrimAudioDuration"]
+        start = graph[trim["start_index"][0]]["inputs"]["value"]
+        length = graph[trim["duration"][0]]["inputs"]["value"]
+        self.assertEqual(start, 0)
+        self.assertAlmostEqual(length, 4.12)
+        self.assertEqual(nodes["LTXVAudioVAEEncode"][1]["audio"], [trim_id, 0])
+        self.assertEqual(nodes["CreateVideo"][1]["audio"], [trim_id, 0])
+        self.assertEqual(nodes["ComfyMathExpression"][1]["expression"], "1 + ceil((a*b-1)/8)*8")
 
 
 if __name__ == "__main__":

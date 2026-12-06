@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import uuid
 from pathlib import Path
 
@@ -100,8 +101,16 @@ class ComfyClient:
             return True  # cannot tell; let ComfyUI validate
 
     async def upload_image(self, path: Path, name: str, subfolder: str) -> str:
+        return await self._upload_input(path, name, subfolder, "image/png")
+
+    async def upload_audio(self, path: Path, name: str, subfolder: str) -> str:
+        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        return await self._upload_input(path, name, subfolder, content_type)
+
+    async def _upload_input(self, path: Path, name: str, subfolder: str, content_type: str) -> str:
         with open(path, "rb") as f:
-            files = {"image": (name, f, "image/png")}
+            # ComfyUI's multipart media upload uses the field name "image" for all input files.
+            files = {"image": (name, f, content_type)}
             data = {"subfolder": subfolder, "type": "input", "overwrite": "true"}
             r = await self.http.post("/upload/image", files=files, data=data, timeout=120)
         r.raise_for_status()

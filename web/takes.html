@@ -144,6 +144,14 @@
   <div class="hint" id="gen-from"></div>
   <h4>Images</h4>
   <div id="gen-images" class="gen-images"></div>
+  <section id="gen-soundtrack" hidden>
+    <h4>Soundtrack for this shot</h4>
+    <label class="fld"><span>Choose your pre-cut audio clip</span>
+      <input id="gen-audio-file" type="file" accept=".wav,.mp3,.flac,.m4a,.ogg,.opus,.aac">
+    </label>
+    <p class="hint" id="gen-audio-status">Cut the audio for this shot before uploading. The full clip sets the duration.</p>
+    <audio id="gen-audio-preview" controls preload="metadata" hidden></audio>
+  </section>
   <div class="hint" id="gen-suggest"></div>
   <h4>Prompt <span class="hint" id="gen-prompt-for"></span></h4>
   <textarea id="gen-prompt" rows="10" placeholder="Describe the shot for this model"></textarea>
