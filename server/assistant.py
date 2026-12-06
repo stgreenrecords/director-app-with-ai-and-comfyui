@@ -83,48 +83,6 @@ class Assistant:
                 raise AssistantError(f"{PROVIDERS[provider]} did not answer within {timeout} seconds") from None
         return {"data": data, "provider": provider, "model": model}
 
-    def agent(self, provider: str, prompt: str, cwd, timeout: int = 3600, env: dict | None = None) -> str:
-        """Run the assistant so that it can run commands and read files, working in `cwd` (the guided setup).
-        Claude Code gets the Bash, Read, Glob and Grep tools and nothing else; Codex runs in its workspace sandbox
-        with network access, which it needs for reaching Director on this computer. Returns the end of its output."""
-        if provider not in PROVIDERS:
-            raise AssistantError("Choose Codex or Claude Code")
-        path = self.paths().get(provider) or self.paths(refresh=True).get(provider)
-        if not path:
-            raise AssistantError(f"{PROVIDERS[provider]} was not found on this computer")
-        environment = {**os.environ, **(env or {}), "PYTHONIOENCODING": "utf-8"}
-        model = (self.cfg.get("assistant_models") or {}).get(provider)
-        if provider == "claude":
-            environment = {k: v for k, v in environment.items() if not k.startswith(("CLAUDE_CODE", "CLAUDECODE"))}
-            command = [path, "-p", "--output-format", "json", "--tools", "Bash,Read,Glob,Grep",
-                       "--allowedTools", "Bash,Read,Glob,Grep", "--no-session-persistence", "--strict-mcp-config"]
-        else:
-            command = [path, "exec", "--cd", str(cwd), "--skip-git-repo-check", "--sandbox", "workspace-write",
-                       "-c", "sandbox_workspace_write.network_access=true", "--ephemeral", "--ignore-user-config",
-                       "-c", 'web_search="disabled"', "--json"]
-        if model:
-            command += ["--model", model]
-        if provider == "codex":
-            command.append("-")
-        try:
-            proc = subprocess.run(command, input=prompt.encode("utf-8"), capture_output=True, timeout=timeout,
-                                  cwd=str(cwd), env=environment)
-        except subprocess.TimeoutExpired:
-            raise AssistantError(f"{PROVIDERS[provider]} did not finish within {timeout // 60} minutes") from None
-        out = proc.stdout.decode("utf-8", errors="replace")
-        if provider == "claude":
-            try:
-                envelope = json.loads(out.strip())
-            except ValueError:
-                envelope = {}
-            if envelope.get("is_error") or proc.returncode:
-                detail = str(envelope.get("result") or proc.stderr.decode(errors="replace"))[-800:]
-                raise AssistantError(f"Claude Code stopped: {detail}")
-            return str(envelope.get("result") or "")[-3000:]
-        if proc.returncode:
-            raise AssistantError(f"Codex stopped: {(out + proc.stderr.decode(errors='replace'))[-800:]}")
-        return out[-3000:]
-
     @staticmethod
     def _codex(path, job, prompt, names, schema, model, timeout):
         (job / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
@@ -160,7 +118,9 @@ class Assistant:
             prompt = ("Before answering, open these image files in the current folder with the Read tool and look at "
                       "them: " + ", ".join(names) + ".\n\n" + prompt)
         command = [path, "-p", "--output-format", "json", "--json-schema", json.dumps(schema),
-                   "--tools", "Read", "--allowedTools", "Read", "--no-session-persistence", "--strict-mcp-config"]
+                   "--tools", "Read" if names else "", "--no-session-persistence", "--strict-mcp-config"]
+        if names:
+            command += ["--allowedTools", "Read"]
         if model:
             command += ["--model", model]
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CODE", "CLAUDECODE"))}

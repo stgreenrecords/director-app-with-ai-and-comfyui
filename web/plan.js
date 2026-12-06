@@ -2,19 +2,25 @@
    and the two-reviewer plan review. Same questions as the shot-planning skill. Uses helpers from takes.js. */
 "use strict";
 
-const plan = { shot: null, bank: null, data: null, page: "overview", timer: null, busy: "" };
+const plan = { shot: null, bank: null, data: null, page: "overview", timer: null, busy: "", view: 0 };
 
 async function openPlan(shotId) {
+  const view = ++plan.view;
+  plan.busy = "";
+  let data;
   try {
     if (!plan.bank) plan.bank = await api("/api/plan/questions");
-    plan.data = await api(`/api/sequence/${shotId}/plan`);
+    data = await api(`/api/sequence/${shotId}/plan`);
   } catch (error) { toast(error.message, "err"); return; }
+  if (view !== plan.view) return;
+  plan.data = data;
   plan.shot = shotId;
   plan.page = plan.bank.topics.find(topic => { const p = plan.data.progress[topic.id]; return p && p.answered < p.of; })?.id || "dependencies";
   $("#plan").hidden = false;
   renderPlan();
 }
-function closePlan() { flushPlan(); $("#plan").hidden = true; plan.shot = null; load(true); }
+function clearPlanView() { plan.view++; plan.shot = null; plan.busy = ""; }
+function closePlan() { flushPlan(); $("#plan").hidden = true; clearPlanView(); load(true); }
 
 function answerOf(id) { return plan.data.answers[id] || (plan.data.answers[id] = { choice: [], text: "", image: null }); }
 
@@ -27,8 +33,10 @@ async function flushPlan() {
   clearTimeout(plan.timer);
   plan.timer = null;
   if (!plan.shot) return;
+  const view = plan.view;
   try {
     const saved = await api(`/api/sequence/${plan.shot}/plan`, { answers: plan.data.answers, model: plan.data.model || "" });
+    if (view !== plan.view) return;
     Object.assign(plan.data, { dependencies: saved.dependencies, suggestion: saved.suggestion, progress: saved.progress,
       status: saved.status, plan_md: saved.plan_md });
     $("#plan-saved").textContent = "Saved";
@@ -49,7 +57,7 @@ function paintPlanNav() {
   $("#plan-sub").textContent = `Plan ${data.status}` + (data.model ? ` · model ${data.model}` : " · model not confirmed");
   const file = $("#plan-file");
   file.hidden = !data.plan_md;
-  if (data.plan_md) file.href = data.plan_md;
+  if (data.plan_md) file.href = projectPath(data.plan_md);
   const nav = $("#plan-nav");
   nav.replaceChildren();
   const item = (id, name, note, cls) => {
@@ -119,7 +127,7 @@ function questionBlock(question) {
       row.replaceChildren();
       if (answer.image) {
         const picture = el("img");
-        picture.src = `/api/images/thumb?token=${encodeURIComponent(answer.image.token)}`;
+        picture.src = projectPath(`/api/images/thumb?token=${encodeURIComponent(answer.image.token)}`);
         picture.onclick = () => zoom(`/api/images/file?token=${encodeURIComponent(answer.image.token)}`);
         row.append(picture, el("span", "hint", answer.image.name));
       }
@@ -243,15 +251,24 @@ function renderReview(page) {
 }
 
 async function planCall(kind, path) {
+  const view = plan.view;
   await flushPlan();
+  if (view !== plan.view) return;
   plan.busy = kind;
   renderPlanPage();
   try {
-    Object.assign(plan.data, await api(path, { provider: $("#assistant").value }));
+    const result = await api(path, { provider: $("#assistant").value });
+    if (view !== plan.view) return;
+    Object.assign(plan.data, result);
     const open = plan.data.findings.filter(finding => finding.state === "open").length;
     toast(kind === "review" ? `Review done: ${open} open finding(s)` : "Fixes checked", "ok");
-  } catch (error) { toast(error.message, "err"); }
-  finally { plan.busy = ""; if (!$("#plan").hidden) renderPlan(); }
+  } catch (error) { if (view === plan.view) toast(error.message, "err"); }
+  finally {
+    if (view === plan.view) {
+      plan.busy = "";
+      if (!$("#plan").hidden) renderPlan();
+    }
+  }
 }
 
 $("#plan-close").onclick = closePlan;

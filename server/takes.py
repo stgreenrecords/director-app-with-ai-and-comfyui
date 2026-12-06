@@ -195,6 +195,8 @@ class TakeInbox:
         self.exclude = [e.strip("/\\").lower().replace("\\", "/") for e in cfg.get("inbox_exclude", [])]
         self.only = [e.strip("/\\").lower().replace("\\", "/") for e in cfg.get("inbox_roots") or [] if e.strip("/\\")]
         self.prefix = cfg.get("take_prefix") or "Director"
+        self.workflow_source = None
+        self.recovered_owner = None
         self.aliases = {k: tuple(v) for k, v in (cfg.get("aliases") or {}).items()} or None
         self.db = JsonFile(Path(data_dir) / "takes.json", {"takes": {}, "hashes": {}})
         self.db.data.setdefault("takes", {})
@@ -208,12 +210,15 @@ class TakeInbox:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self):
+        if self._task and not self._task.done():
+            return
         self.reviews.mkdir(parents=True, exist_ok=True)
         self._task = asyncio.create_task(self._loop())
 
     async def stop(self):
         if self._task:
             self._task.cancel()
+            self._task = None
 
     async def _loop(self):
         while True:
@@ -229,6 +234,10 @@ class TakeInbox:
 
     # ------------------------------------------------------------------ discovery
     def scan(self) -> int:
+        with self.db.lock:
+            return self._scan()
+
+    def _scan(self) -> int:
         takes, hashes = self.db.data["takes"], self.db.data["hashes"]
         seen, changed = set(), False
         if self.output.is_dir():
@@ -236,9 +245,7 @@ class TakeInbox:
                 if path.suffix.lower() not in VIDEO_EXT or not path.is_file():
                     continue
                 rel = path.relative_to(self.output).as_posix()
-                if any(rel.lower().startswith(prefix + "/") for prefix in self.exclude):
-                    continue
-                if self.only and not any(rel.lower().startswith(prefix + "/") for prefix in self.only):
+                if not self.owns_output(rel):
                     continue  # another project's output
                 stat = path.stat()
                 if time.time() - stat.st_mtime < 5 or stat.st_size == 0:
@@ -254,12 +261,14 @@ class TakeInbox:
                     takes[sha] = {"sha256": sha, "path": str(path), "rel": rel, "name": path.name,
                                   "size": stat.st_size, "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(
                                       timespec="seconds"), "decision": "pending", "found": now()}
-                    shot_id = self.db.data.get("expected", {}).pop(rel, None)
-                    if shot_id:
-                        takes[sha]["shot_id"] = shot_id
                     changed = True
                 elif record.get("missing") or not Path(record["path"]).is_file():
                     record.update(path=str(path), rel=rel, name=path.name, missing=False)
+                    changed = True
+                record = takes[sha]
+                expected = self.db.data.get("expected", {})
+                if record["rel"] == rel and rel in expected:
+                    self._file_expected(record, expected.pop(rel))
                     changed = True
         for sha, record in list(takes.items()):
             missing = sha not in seen and not Path(record["path"]).is_file()
@@ -270,6 +279,13 @@ class TakeInbox:
             self.db.save()
         self.status["scanned_at"] = now()
         return len(seen)
+
+    def owns_output(self, rel: str) -> bool:
+        rel = rel.lower()
+        if self.recovered_owner is not None and (owner := self.recovered_owner(rel)):
+            return owner == self.cfg.get("project_id")
+        return (not any(rel.startswith(root + "/") for root in self.exclude)
+                and (not self.only or any(rel.startswith(root + "/") for root in self.only)))
 
     def review_dir(self, record: dict) -> Path:
         return self.reviews / f"{Path(record['name']).stem}__{record['sha256'][:8]}"
@@ -372,12 +388,17 @@ class TakeInbox:
 
     # ------------------------------------------------------------------ the shot sequence
     def sequence(self) -> list[dict]:
+        if self.workflow_source is not None:
+            return [{"id": f"workflow-{shot.number}", "number": shot.number, "name": f"SHOT {shot.number}",
+                     "note": shot.description or "", "workflow": shot.file, "workflow_sha256": shot.sha256,
+                     "seconds": shot.branches["video"].duration if "video" in shot.branches else None,
+                     "branches": list(shot.branches)} for shot in self.workflow_source.scan()]
         return self.db.data.setdefault("sequence", [])
 
     def sequence_shot(self, shot_id: str) -> dict:
         for position, shot in enumerate(self.sequence(), 1):
             if shot["id"] == shot_id:
-                return {**shot, "number": position}
+                return {"number": position, **shot}
         raise KeyError("That shot is no longer in the sequence")
 
     @staticmethod
@@ -392,12 +413,18 @@ class TakeInbox:
     def _place(self, record: dict, source: str) -> dict:
         """Where a take is shown: its sequence shot when it has one, otherwise the folder it came from."""
         shot_id = record.get("shot_id")
-        ids = {shot["id"]: (number, shot) for number, shot in enumerate(self.sequence(), 1)}
+        ids = {shot["id"]: (shot.get("number", number), shot) for number, shot in enumerate(self.sequence(), 1)}
         if shot_id not in ids:
             shot_id = None
             match = re.match(r"shots/([^/]+)/", source + "/")
-            if match:  # queued from Director for a sequence shot, but Director was closed when it finished
-                shot_id = next((s["id"] for s in self.sequence() if self.slug(s["name"]) == match.group(1)), None)
+            if match and not record.get("assigned_manually"):
+                key = match.group(1)
+                stable_id, found, _ = key.partition("--")
+                if found:
+                    shot_id = stable_id if stable_id in ids else None
+                else:
+                    candidates = [s["id"] for _, s in ids.values() if self.slug(s["name"]) == key]
+                    shot_id = candidates[0] if len(candidates) == 1 else None
         hidden = bool(record.get("hidden"))
         if shot_id:
             number, shot = ids[shot_id]
@@ -405,6 +432,7 @@ class TakeInbox:
         return {"shot_id": None, "shot": source, "source": source, "hidden": hidden}
 
     def add_shot(self, name: str, note: str = "") -> dict:
+        self._editable_sequence()
         name = re.sub(r"\s+", " ", name or "").strip()
         if not name:
             raise ValueError("Give the shot a name")
@@ -415,6 +443,7 @@ class TakeInbox:
         return shot
 
     def update_shot(self, shot_id: str, name=None, note=None) -> dict:
+        self._editable_sequence()
         shot = next((s for s in self.sequence() if s["id"] == shot_id), None)
         if shot is None:
             raise KeyError("That shot is no longer in the sequence")
@@ -429,11 +458,14 @@ class TakeInbox:
         return shot
 
     def remove_shot(self, shot_id: str) -> int:
+        self._editable_sequence()
         """Take a shot out of the sequence. Its takes go back to Unsorted; nothing is deleted."""
         self.sequence_shot(shot_id)
         self.db.data["sequence"] = [s for s in self.sequence() if s["id"] != shot_id]
         freed = 0
         for record in list(self.db.data["takes"].values()):
+            if not self.owns_output(record["rel"]):
+                continue
             if record.get("shot_id") == shot_id:
                 record["shot_id"] = None
                 freed += 1
@@ -441,6 +473,7 @@ class TakeInbox:
         return freed
 
     def reorder(self, ids) -> list[dict]:
+        self._editable_sequence()
         current = {shot["id"]: shot for shot in self.sequence()}
         if sorted(ids) != sorted(current):
             raise ValueError("The new order must list every shot exactly once")
@@ -457,9 +490,10 @@ class TakeInbox:
     def listing(self) -> dict:
         views: dict[str, dict] = {}
         for number, shot in enumerate(self.sequence(), 1):
-            views[shot["id"]] = {"key": shot["id"], "kind": "shot", "number": number, "label": shot["name"],
+            views[shot["id"]] = {"key": shot["id"], "kind": "shot", "number": shot.get("number", number), "label": shot["name"],
                                  "note": shot.get("note", ""), "setups": {}, "hidden": 0,
-                                 "counts": dict.fromkeys(DECISIONS, 0)}
+                                 "counts": dict.fromkeys(DECISIONS, 0),
+                                 **{key: shot[key] for key in ("workflow", "workflow_sha256", "branches", "seconds") if key in shot}}
         for record in list(self.db.data["takes"].values()):
             if record.get("missing") and record.get("decision", "pending") == "pending":
                 continue
@@ -493,11 +527,16 @@ class TakeInbox:
             result.append(view)
         shots = [v for v in result if v["kind"] == "shot"]
         sources = sorted((v for v in result if v["kind"] == "source"), key=lambda v: v["newest"], reverse=True)
-        return {"status": self.status, "shots": shots + sources, "reasons": REASONS, "checks": CHECKS}
+        return {"status": self.status, "shots": shots + sources, "reasons": REASONS, "checks": CHECKS,
+                "workflow_backed": self.workflow_source is not None}
+
+    def _editable_sequence(self):
+        if self.workflow_source is not None:
+            raise ValueError("This project's shot structure comes from its installed workflow files")
 
     def get(self, sha: str) -> dict:
         record = self.db.data["takes"].get(sha)
-        if not record:
+        if not record or not self.owns_output(record["rel"]):
             raise KeyError(f"Unknown take {sha}")
         return record
 
@@ -688,15 +727,29 @@ class TakeInbox:
             state.update(current=None, waiting=0)
 
     def expect(self, rel: str, shot_id: str):
-        """A take Director queued for a sequence shot: file it there when it appears."""
-        self.db.data.setdefault("expected", {})[rel.replace("\\", "/").lstrip("/")] = shot_id
-        self.db.save()
+        """Associate a late history result or remember it for the next inbox scan."""
+        key = rel.replace("\\", "/").lstrip("/")
+        if not self.owns_output(key):
+            return
+        with self.db.lock:
+            record = next((record for record in self.db.data["takes"].values() if record["rel"] == key), None)
+            if record is None:
+                self.db.data.setdefault("expected", {})[key] = shot_id
+            else:
+                self._file_expected(record, shot_id)
+            self.db.save()
+
+    def _file_expected(self, record, shot_id):
+        if not record.get("assigned_manually") and not record.get("shot_id"):
+            record["shot_id"] = shot_id
 
     def assign(self, shas, shot_id) -> int:
         """Put takes into a sequence shot, or back into Unsorted with shot_id None."""
         if shot_id is not None:
             self.sequence_shot(shot_id)
-        for sha in shas:
-            self.get(sha)["shot_id"] = shot_id
-        self.db.save()
+        with self.db.lock:
+            records = [self.get(sha) for sha in shas]
+            for record in records:
+                record.update(shot_id=shot_id, assigned_manually=True)
+            self.db.save()
         return len(shas)

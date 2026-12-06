@@ -5,11 +5,18 @@ Run:  python server/main.py [--no-browser]   (config: director_app/config.json o
 from __future__ import annotations
 
 import argparse
+import asyncio
+import hashlib
+import json
 import logging
 import os
+import re
+import secrets
 import sys
 import webbrowser
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from html import escape
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,6 +26,7 @@ from fastapi import Body, FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi import Request
 from urllib.parse import urlsplit
 
@@ -32,6 +40,8 @@ from images import ImageShelf  # noqa: E402
 from assets import AssetStudio  # noqa: E402
 from pipeline import ROLES as JOBS, VIDEO_ROLES, Pipeline, recommend  # noqa: E402
 from setups import ShotSetups  # noqa: E402
+from store import JsonFile, VIDEO_EXT  # noqa: E402
+from access import LocalAccess  # noqa: E402
 from plans import REVIEW_SCHEMA, VERIFY_SCHEMA, ShotPlans  # noqa: E402
 from projects import FIRST_PROJECT, Projects, owner as job_owner  # noqa: E402
 import language as language_module  # noqa: E402
@@ -40,12 +50,14 @@ import story as story_module  # noqa: E402
 from story import StoryBoard  # noqa: E402
 import takes as takes_module  # noqa: E402
 from takes import TakeInbox  # noqa: E402
-from workflows import ROLES, BlockedError  # noqa: E402
+from workflows import ROLES, ROLE_LABELS, BlockedError, WorkflowLibrary  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 CFG = load_config(os.environ.get("DIRECTOR_CONFIG"))
+language_module.recover_translation(Path(CFG["data_dir"]))
+ACCESS = LocalAccess(Path(CFG["data_dir"]))
 Path(CFG["assets_dir"]).mkdir(parents=True, exist_ok=True)
 DIRECTOR = Director(CFG)
 ASSISTANT = Assistant(CFG)
@@ -58,7 +70,7 @@ PROJECTS = Projects(CFG, Path(CFG["data_dir"]), {
     "data_dir": Path(CFG["data_dir"]).as_posix(), "output_prefix": "Director", "inbox_roots": None,
     "inbox_exclude": list(CFG.get("inbox_exclude") or []), "approved_video_dir": CFG["approved_video_dir"],
     "aliases": {name: list(words) for name, words in takes_module.ALIASES.items()},
-    "workflows": {}})
+    "workflows": {}, "shot_source": CFG.get("shot_source", "sequence")})
 
 
 class Workspace:
@@ -71,23 +83,34 @@ class Workspace:
         data.mkdir(parents=True, exist_ok=True)
         Path(cfg["take_reviews_dir"]).mkdir(parents=True, exist_ok=True)
         self.inbox = TakeInbox(cfg, data)
+        self.inbox.recovered_owner = PROJECTS.recovered_owner
+        self.configure_shot_source()
         self.shelf = ImageShelf(cfg, data)
         self.plans = ShotPlans(cfg, self.inbox, self.shelf)
         self.plans.dir.mkdir(parents=True, exist_ok=True)
         self.studio = AssetStudio(cfg, self.inbox, self.plans, self.shelf, DIRECTOR)
-        self.pipeline = Pipeline(cfg, DIRECTOR.comfy, project.get("workflows"))
+        self.pipeline = Pipeline(cfg, DIRECTOR.comfy, project.get("workflows"), project.get("image_output"))
         self.studio.pipeline = self.pipeline
         self.story = StoryBoard(cfg, self.inbox)
         self.setups = ShotSetups(self.plans)
+        self.queue_lock = asyncio.Lock()
+        self.queue_operations = JsonFile(data / "queue-operations.json", {})
+
+    def configure_shot_source(self):
+        self.inbox.workflow_source = (WorkflowLibrary(self.cfg, DIRECTOR.comfy.object_info)
+                                      if self.project.get("shot_source") == "workflows" else None)
 
 
 _WORKSPACES: dict[str, Workspace] = {}
+_REQUEST_PROJECT = ContextVar("director_request_project", default=None)
 
 
 def workspace(project_id: str | None = None) -> Workspace | None:
     """The current project's workspace, or the one a job was queued from."""
+    if project_id is None and (bound := _REQUEST_PROJECT.get()) is not None:
+        return bound
     project = PROJECTS.get(project_id)
-    if project_id and project["id"] != project_id:
+    if (project_id and project["id"] != project_id) or project.get("shared_root_with"):
         return None
     if project["id"] not in _WORKSPACES:
         _WORKSPACES[project["id"]] = Workspace(project)
@@ -113,6 +136,7 @@ class _SetupContext:
     """What the guided setup may use."""
     cfg, assistant, director, projects, language = CFG, ASSISTANT, DIRECTOR, PROJECTS, LANGUAGE
     config_path, port = CFG["_path"], CFG["port"]
+    bridge_token = ACCESS.bridge
 
     @staticmethod
     def workspace():
@@ -133,7 +157,8 @@ async def lifespan(_app):
         ONBOARD.save()
         await LANGUAGE.switch(pending, ONBOARD.state["assistant"]["provider"])
     yield
-    await INBOX.stop()
+    for current in list(_WORKSPACES.values()):
+        await current.inbox.stop()
     await DIRECTOR.stop()
 
 
@@ -141,7 +166,42 @@ app = FastAPI(title="Director", lifespan=lifespan)
 _comfy_origin = '{0.scheme}://{0.netloc}'.format(urlsplit(CFG['comfy_url']))
 _bridge_origins = [_comfy_origin, _comfy_origin.replace('127.0.0.1', 'localhost')]
 app.add_middleware(CORSMiddleware, allow_origins=_bridge_origins,
-                   allow_methods=['POST'], allow_headers=['Content-Type'])
+                    allow_methods=["POST"], allow_headers=["Content-Type", "X-Director-Bridge"])
+
+
+@app.middleware("http")
+async def project_scope(request: Request, call_next):
+    path = request.url.path
+    if path.startswith(("/static/", "/api/native-client/")):
+        return await call_next(request)
+    if path.startswith(("/api/", "/plans/", "/reviews/")):
+        if not ACCESS.matches(request.cookies.get("director_session"), ACCESS.session):
+            return JSONResponse({"detail": "Open Director to start a local session."}, status_code=401)
+        if request.method not in ("GET", "HEAD"):
+            origin = request.headers.get("origin")
+            own_origin = f"{request.url.scheme}://{request.url.netloc}"
+            if request.headers.get("X-Director-Request") != "1" or (origin is not None and origin != own_origin):
+                return JSONResponse({"detail": "This request must come from the local Director session."}, status_code=403)
+    if path.startswith("/api/onboarding"):
+        return await call_next(request)
+    project_id = request.query_params.get("project")
+    current = workspace(project_id)
+    if current is None:
+        return JSONResponse({"detail": "That project is no longer available. Open Director again to choose a project."},
+                            status_code=404)
+    legacy = (path == "/api/archive" or path.startswith(("/api/shots", "/api/library"))
+              or re.fullmatch(r"/api/assets/[^/]+/(approve|archive|restore)", path))
+    if legacy and current.project["id"] != FIRST_PROJECT:
+        return JSONResponse({"detail": "This endpoint belongs to the original project. Use the project's Studio endpoints."},
+                            status_code=404)
+    token = _REQUEST_PROJECT.set(current)
+    try:
+        return await call_next(request)
+    finally:
+        _REQUEST_PROJECT.reset(token)
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
 
 def _err(e: Exception, code=400):
@@ -241,7 +301,8 @@ def _comfy_state() -> dict:
 
 
 def _project_card(project: dict) -> dict:
-    return {key: project.get(key) for key in ("id", "name", "root", "blurb", "look", "output_prefix")}
+    return {key: project.get(key) for key in ("id", "name", "root", "blurb", "look", "output_prefix",
+                                               "unassigned_output_roots", "shot_source", "shared_root_with")}
 
 
 async def _health() -> dict:
@@ -298,12 +359,69 @@ async def setup_check():
     return await _setup()
 
 
+@app.post("/api/setup/bridge")
+async def setup_bridge():
+    try:
+        return await ONBOARD.action("install_bridge", {})
+    except (ValueError, OSError) as e:
+        _err(e, 409)
+
+
+@app.get("/api/setup/unassigned-takes")
+async def unassigned_takes():
+    current = workspace()
+
+    def collect():
+        root = current.inbox.output
+        allowed = set(current.project.get("unassigned_output_roots") or [])
+        if not allowed or not root.is_dir():
+            return []
+        rows = []
+        for folder in root.iterdir():
+            if folder.name.casefold() not in allowed or not folder.is_dir():
+                continue
+            for path in folder.rglob("*"):
+                if path.suffix.lower() not in VIDEO_EXT or not path.is_file():
+                    continue
+                relative = path.relative_to(root).as_posix()
+                if PROJECTS.recovered_owner(relative) is None:
+                    rows.append(relative)
+        return sorted(rows, key=str.casefold)
+
+    return {"files": await asyncio.to_thread(collect)}
+
+
+@app.post("/api/setup/unassigned-takes")
+async def recover_take(body: dict = Body(...)):
+    current = workspace()
+    root = current.inbox.output.resolve()
+    rel = body.get("file")
+    if not isinstance(rel, str):
+        _err(ValueError("Choose a take to recover"), 422)
+    path = (root / rel).resolve()
+    if not path.is_relative_to(root) or path.suffix.lower() not in VIDEO_EXT or not path.is_file():
+        _err(ValueError("That take is no longer available"), 404)
+    try:
+        PROJECTS.recover_output(current.project, path.relative_to(root).as_posix())
+    except (ValueError, OSError) as e:
+        _err(e, 409)
+    await asyncio.to_thread(current.inbox.scan)
+    return {"ok": True}
+
+
 @app.post("/api/setup/workflow")
 async def setup_workflow(body: dict = Body(...)):
     role, name = body.get("role"), body.get("file") or None
     current = workspace()
     if role not in JOBS:
         _err(ValueError("Unknown job"), 404)
+    if role == "image" and "output" in body:
+        report = await asyncio.to_thread(current.pipeline.check, role)
+        if body.get("output") not in {option["id"] for option in report.get("output_options", [])}:
+            _err(ValueError("That image output is no longer available"), 409)
+        current.pipeline.image_output = body["output"]
+        PROJECTS.update(current.project["id"], image_output=body["output"])
+        return await _setup()
     if name and name not in current.pipeline.files():
         _err(ValueError("That workflow file is not in ComfyUI's workflows folder"), 404)
     chosen = dict(current.project.get("workflows") or {})
@@ -312,19 +430,26 @@ async def setup_workflow(body: dict = Body(...)):
     else:
         chosen.pop(role, None)
     PROJECTS.update(current.project["id"], workflows=chosen)
+    if role == "image":
+        current.pipeline.image_output = None
+        current.project.pop("image_output", None)
+        PROJECTS.file.save()
     current.pipeline.choices = dict(chosen)
     return await _setup()
 
 
 async def _open_project(change):
-    """Run a change to the project list with the take scanner stopped, then scan for the project now open."""
-    await INBOX.stop()
-    try:
-        return change()
-    finally:
-        for other in _WORKSPACES.values():  # folders that now belong to another project
+    """Keep existing project tabs scoped to their own scanners."""
+    result = change()
+    registered = {p["id"] for p in PROJECTS.list() if not p.get("shared_root_with")}
+    for project_id, other in list(_WORKSPACES.items()):
+        if project_id in registered:
             other.inbox.exclude = takes_module.folder_list(PROJECTS.cfg_for(other.project)["inbox_exclude"])
-        await INBOX.start()
+        else:
+            await other.inbox.stop()
+            _WORKSPACES.pop(project_id, None)
+    await workspace(PROJECTS.current()["id"]).inbox.start()
+    return result
 
 
 @app.get("/api/projects")
@@ -350,6 +475,8 @@ async def projects_switch(body: dict = Body(...)):
         project = await _open_project(lambda: PROJECTS.switch(str(body.get("id"))))
     except KeyError:
         _err(ValueError("That project is no longer in the list"), 404)
+    except ValueError as e:
+        _err(e, 409)
     return _project_card(project)
 
 
@@ -365,13 +492,18 @@ async def projects_update(project_id: str, body: dict = Body(...)):
         _WORKSPACES.pop(project_id, None)
         return {"removed": removed["name"], "current": PROJECTS.current()["id"]}
     name = " ".join(str(body.get("name") or "").split())
+    source = body.get("shot_source")
+    if source is not None and source not in ("sequence", "workflows"):
+        _err(ValueError("Choose Story sequence or Installed workflows"), 422)
     project = PROJECTS.update(project_id, name=name or None, blurb=str(body.get("blurb") or "").strip() or None,
-                              look=str(body.get("look") or "").strip() or None)
+                              look=str(body.get("look") or "").strip() or None, shot_source=source)
     _WORKSPACES.pop(project_id, None) if project_id != PROJECTS.current()["id"] else None
     current = _WORKSPACES.get(project_id)
     if current is not None:  # wording used in the assistant's requests
         current.cfg.update(project_name=project["name"], project_blurb=project["blurb"], project_look=project["look"])
         current.studio.look = project["look"]
+        if source is not None:
+            current.configure_shot_source()
     return _project_card(project)
 
 
@@ -387,13 +519,16 @@ async def shots():
 async def native_client(action: str, request: Request, body: dict = Body(...)):
     if request.headers.get('origin') not in _bridge_origins:
         _err(ValueError('Native bridge accepts only the configured ComfyUI frontend'), 403)
+    if not ACCESS.matches(request.headers.get("X-Director-Bridge"), ACCESS.bridge):
+        _err(ValueError("Install the paired Director bridge from Setup"), 403)
     try:
         if action == 'heartbeat':
             return DIRECTOR.bridge.heartbeat(body.get('client_id'), body.get('authenticated'))
         if action == 'claim':
             return {'request': await DIRECTOR.claim_native_job(body.get('client_id'))}
         if action == 'receipt':
-            return {'job': await DIRECTOR.native_receipt(body.get('job_id'), body)}
+            job = await DIRECTOR.native_receipt(body.get('job_id'), body)
+            return {"status": job["status"]}
         if action == 'progress':
             pid = body.get('prompt_id')
             if body.get('client_id') != DIRECTOR.bridge.selected:
@@ -550,13 +685,17 @@ async def archived():
 
 @app.get("/api/jobs")
 async def jobs():
-    return {"jobs": list(reversed(DIRECTOR.jobs.data[-200:])), "comfy_online": DIRECTOR.comfy.online}
+    project_id = workspace().project["id"]
+    own = [job for job in DIRECTOR.jobs.data if job_owner(job) == project_id]
+    return {"jobs": [{k: v for k, v in job.items() if k != "native"} for job in reversed(own[-200:])],
+            "comfy_online": DIRECTOR.comfy.online}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
 async def cancel(job_id: str):
     try:
-        return await DIRECTOR.cancel(job_id)
+        job = await DIRECTOR.cancel(job_id, workspace().project["id"])
+        return {k: v for k, v in job.items() if k != "native"}
     except KeyError as e:
         _err(e, 404)
     except Exception as e:
@@ -565,7 +704,7 @@ async def cancel(job_id: str):
 
 @app.post("/api/jobs/clear")
 async def clear():
-    await DIRECTOR.clear_finished()
+    await DIRECTOR.clear_finished(workspace().project["id"])
     return {"ok": True}
 
 
@@ -624,31 +763,91 @@ async def sequence_order(body: dict = Body(...)):
 
 
 # Declared before /api/sequence/{shot_id} so that "queue" is not read as a shot id.
+def _count(value) -> int:
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]+", str(value)) or len(str(value)) > 2:
+        _err(ValueError("Number of takes must be a whole number from 1 to 30"), 422)
+    count = int(value)
+    if not 1 <= count <= 30:
+        _err(ValueError("Queue between 1 and 30 takes per shot"), 422)
+    return count
+
+
+def _operation(current, kind: str, body: dict):
+    requested = body.get("operation_id")
+    if requested is not None and (not isinstance(requested, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,100}", requested)):
+        _err(ValueError("Invalid queue operation ID"), 422)
+    key = f"{kind}:{requested or secrets.token_hex(16)}"
+    payload = {k: v for k, v in body.items() if k != "operation_id"}
+    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    operations = current.queue_operations
+    if key not in operations.data:
+        operations.data[key] = {"fingerprint": fingerprint}
+        operations.save()
+    record = operations.data[key]
+    if record["fingerprint"] != fingerprint:
+        _err(ValueError("This operation ID belongs to an earlier queue request"), 409)
+    return key, record
+
+
+def _operation_jobs(current, key: str) -> list:
+    return [job for job in DIRECTOR.jobs.data if job_owner(job) == current.project["id"] and job.get("operation_key") == key]
+
+
 @app.post("/api/sequence/queue")
 async def sequence_queue(body: dict = Body(...)):
     """Queue takes for several shots at once, each with its own saved workflow, prompt and images. The jobs go
     onto ComfyUI's queue one after another and run there while the director carries on."""
     current = workspace()
-    queued, skipped = [], []
-    for item in body.get("shots") or []:
-        shot_id = str(item.get("id"))
-        saved = current.setups.load(shot_id)
-        try:
-            shot = current.inbox.sequence_shot(shot_id)
-        except KeyError:
-            continue
-        if not saved or not saved.get("prompt"):
-            skipped.append({"shot": shot["name"], "why": "it has no saved setup yet"})
-            continue
-        request = {**saved, "shot_id": shot_id, "count": int(item.get("count") or saved.get("count") or 8)}
-        try:
-            if request.get("prompt"):
+    items = body.get("shots")
+    if not isinstance(items, list) or not items or any(
+        not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"] for item in items
+    ):
+        _err(ValueError("Choose one or more valid shots to queue"), 422)
+    if len({item["id"] for item in items}) != len(items):
+        _err(ValueError("Choose each shot only once"), 422)
+    for item in items:
+        if item.get("count") is not None:
+            _count(item["count"])
+    async with current.queue_lock:
+        key, record = _operation(current, "sequence", body)
+        if "result" in record:
+            return record["result"]
+        if "entries" not in record:
+            entries = []
+            for item in items:
+                shot_id = item["id"]
+                try:
+                    shot = current.inbox.sequence_shot(shot_id)
+                except KeyError:
+                    entries.append({"shot": shot_id, "why": "This shot is no longer in the sequence"})
+                    continue
+                saved = current.setups.load(shot_id)
+                if not saved or not saved.get("prompt"):
+                    entries.append({"shot": shot["name"], "why": "This shot has no saved setup"})
+                    continue
+                count = _count(item["count"] if item.get("count") is not None else saved.get("count", 8))
+                entries.append({"shot": shot["name"], "request": {
+                    **saved, "shot_id": shot_id, "count": count, "_operation_key": f"{key}:{shot_id}"}})
+            record["entries"] = entries
+            current.queue_operations.save()
+        queued, skipped = [], []
+        for entry in record["entries"]:
+            if "why" in entry:
+                skipped.append(entry)
+                continue
+            name, request = entry["shot"], dict(entry["request"])
+            if jobs := _operation_jobs(current, request["_operation_key"]):
+                queued.append({"shot": name, "takes": len(jobs)})
+                continue
+            try:
                 request["prompt"] = await _english(request["prompt"], "a video generation model", body.get("provider"))
-            jobs = await DIRECTOR.queue_takes(current.inbox, current.shelf, request, current.pipeline)
-            queued.append({"shot": shot["name"], "takes": len(jobs)})
-        except (BlockedError, ComfyError, KeyError) as e:
-            skipped.append({"shot": shot["name"], "why": str(e).strip("'\"")})
-    return {"queued": queued, "skipped": skipped, "takes": sum(q["takes"] for q in queued)}
+                jobs = await DIRECTOR.queue_takes(current.inbox, current.shelf, request, current.pipeline)
+                queued.append({"shot": name, "takes": len(jobs)})
+            except (BlockedError, ComfyError, KeyError, ValueError, OSError) as e:
+                skipped.append({"shot": name, "why": str(e).strip("'\"")})
+        record["result"] = {"queued": queued, "skipped": skipped, "takes": sum(row["takes"] for row in queued)}
+        current.queue_operations.save()
+        return record["result"]
 
 
 @app.post("/api/sequence/{shot_id}")
@@ -685,7 +884,7 @@ async def story_challenge(body: dict = Body(...)):
         _err(ValueError("Choose Codex or Claude Code"))
     current = workspace()
     try:
-        request = current.story.challenge_request(stage)
+        request, revision = current.story.challenge_snapshot(stage)
     except (ValueError, FileNotFoundError) as e:
         _err(e, 409)
     try:
@@ -694,7 +893,10 @@ async def story_challenge(body: dict = Body(...)):
         result = await asyncio.to_thread(ASSISTANT.run, provider, request, [], schema, 900)
     except AssistantError as e:
         _err(e, 409)
-    return current.story.add_round(stage, result["data"], PROVIDERS.get(result["provider"], result["provider"]))
+    try:
+        return current.story.add_round(stage, result["data"], PROVIDERS.get(result["provider"], result["provider"]), revision)
+    except ValueError as e:
+        _err(e, 409)
 
 
 @app.post("/api/story/finding")
@@ -741,6 +943,8 @@ async def story_remove_row(row_id: str):
         return STORY.remove_row(row_id)
     except KeyError:
         _err(ValueError("That shot is no longer in the split"), 404)
+    except ValueError as e:
+        _err(e, 409)
 
 
 @app.post("/api/story/shot/{shot_id}")
@@ -882,6 +1086,12 @@ def _shot_setup(current, shot_id: str) -> dict:
     """What a shot has to generate with, what it was last set up with, and which workflow suits it."""
     plan = current.plans.load(shot_id)
     images = current.studio.setup_images(shot_id)
+    if current.inbox.workflow_source is not None:
+        shot = current.inbox.sequence_shot(shot_id)
+        return {"images": images, "model": plan.get("model"), "summary": current.plans.answer(plan["answers"], "summary"),
+                "duration": shot["seconds"], "saved": current.setups.load(shot_id), "recommended": None,
+                "installed": {"id": f"installed:{shot_id}", "label": shot["workflow"], "branches": shot["branches"],
+                              "problem": None if "video" in shot["branches"] else "This workflow has no video branch"}}
     reports = {role: current.pipeline.check(role) for role in VIDEO_ROLES}
     healthy = {role: report["status"] in ("ok", "warning") for role, report in reports.items()}
     advice = recommend(bool(images["first"]), bool(images["last"]), len(images["references"]), plan.get("model"), healthy)
@@ -906,10 +1116,17 @@ async def shot_setup(shot_id: str):
 async def shot_setup_save(shot_id: str, body: dict = Body(...)):
     """Keep a shot's setup (workflow, prompt, images, length, takes) without queueing anything."""
     try:
-        INBOX.sequence_shot(shot_id)
-        return {"saved": workspace().setups.save(shot_id, body)}
+        current = workspace()
+        current.inbox.sequence_shot(shot_id)
+        if current.inbox.workflow_source is not None:
+            if body.get("base") != f"installed:{shot_id}":
+                _err(ValueError("Choose this shot's installed workflow"), 409)
+            body = {**body, "duration": None}
+        return {"saved": current.setups.save(shot_id, body)}
     except KeyError as e:
         _gone(e)
+    except (TypeError, ValueError) as e:
+        _err(e, 422)
 
 
 @app.get("/api/sequence/setups")
@@ -955,17 +1172,21 @@ async def board():
         needs = STUDIO.needs(view["key"])
         takes_ = sum(view["counts"].values())
         rows.append({"key": view["key"], "number": view["number"], "name": view["label"], "note": view.get("note"),
+                     "workflow": view.get("workflow"), "branches": view.get("branches"),
                      "model": plan.get("model"),
-                     "story": {k: (told.get(view["key"]) or {}).get(k) for k in ("action", "purpose", "seconds")},
+                      "story": {**{k: (told.get(view["key"]) or {}).get(k) for k in ("action", "purpose")},
+                                "seconds": view.get("seconds") if listing["workflow_backed"] else
+                                (told.get(view["key"]) or {}).get("seconds")},
                      "plan": {"status": plan["status"], "answered": answered, "of": total,
                               "open_findings": sum(f["state"] == "open" for f in plan.get("findings") or []),
-                              "reviewed": bool(plan.get("review_log"))},
+                               "reviewed": plan["status"] == "reviewed"
+                               and plan.get("reviewed_content") == PLANS.content_revision(plan)},
                      "assets": {"ready": needs["ready"], "total": needs["total"], "open": needs["open"],
                                 "running": len([j for j in needs["jobs"] if j["status"] != "error"])},
                      "takes": {"total": takes_, **view["counts"]},
                      "final": view.get("approved_take")})
     unsorted = sum(sum(v["counts"].values()) for v in listing["shots"] if v["kind"] == "source")
-    return {"shots": rows, "unsorted": unsorted,
+    return {"shots": rows, "unsorted": unsorted, "workflow_backed": listing["workflow_backed"],
             "story": {k: story[k] for k in ("step", "todo", "can_apply", "unlinked", "logline", "seconds")}
             | {"idea": story["idea"][:400], "shots": len(story["shots"])}}
 
@@ -1004,20 +1225,26 @@ async def plan_review(shot_id: str, body: dict = Body(...)):
     provider = body.get("provider")
     if provider not in PROVIDERS:
         _err(ValueError("Choose Codex or Claude Code"))
+    plans = workspace().plans
     try:
-        material, images, captions = await asyncio.to_thread(PLANS.review_material, shot_id)
+        _, material, images, captions, revision = plans.review_snapshot(shot_id)
     except KeyError:
         _err(ValueError("That shot is no longer in the sequence"), 404)
 
     def one(layer):
-        return ASSISTANT.run(provider, PLANS.review_request(layer, material, captions), images, REVIEW_SCHEMA)
+        return ASSISTANT.run(provider, plans.review_request(layer, material, captions), images, REVIEW_SCHEMA)
 
     try:
         main_result, edge_result = await asyncio.gather(asyncio.to_thread(one, "main"), asyncio.to_thread(one, "edge"))
     except AssistantError as e:
         _err(e, 409)
-    return PLANS.add_findings(shot_id, {"main": main_result["data"].get("findings") or [],
-                                        "edge": edge_result["data"].get("findings") or []}, provider)
+    try:
+        if plans.review_snapshot(shot_id)[-1] != revision:
+            _err(ValueError("The shot plan changed during review. Run it again on the current draft."), 409)
+        return plans.add_findings(shot_id, {"main": main_result["data"].get("findings") or [],
+                                            "edge": edge_result["data"].get("findings") or []}, provider)
+    except (KeyError, OSError):
+        _err(ValueError("The shot or its references are no longer available"), 409)
 
 
 @app.post("/api/sequence/{shot_id}/plan/finding")
@@ -1037,18 +1264,20 @@ async def plan_verify(shot_id: str, body: dict = Body(...)):
     provider = body.get("provider")
     if provider not in PROVIDERS:
         _err(ValueError("Choose Codex or Claude Code"))
+    plans = workspace().plans
     try:
-        plan = PLANS.load(shot_id)
+        plan, material, images, _, revision = plans.review_snapshot(shot_id)
         fixed = [f for f in plan.get("findings") or [] if f["state"] == "fixed" and not str(f.get("verify", "")).startswith("confirmed")]
         if not fixed:
             _err(ValueError("Mark the findings you fixed first; there is nothing to verify"), 409)
-        material, images, _ = await asyncio.to_thread(PLANS.review_material, shot_id)
-        result = await asyncio.to_thread(ASSISTANT.run, provider, PLANS.verify_request(material, fixed), images, VERIFY_SCHEMA)
-    except KeyError:
-        _err(ValueError("That shot is no longer in the sequence"), 404)
+        result = await asyncio.to_thread(ASSISTANT.run, provider, plans.verify_request(material, fixed), images, VERIFY_SCHEMA)
+        if plans.review_snapshot(shot_id)[-1] != revision:
+            _err(ValueError("The shot plan changed during verification. Run it again on the current draft."), 409)
+        return plans.apply_verification(shot_id, result["data"].get("results") or [], provider)
+    except (KeyError, OSError):
+        _err(ValueError("The shot or its references are no longer available"), 409)
     except AssistantError as e:
         _err(e, 409)
-    return PLANS.apply_verification(shot_id, result["data"].get("results") or [], provider)
 
 
 def _stitching(shot_id) -> tuple[str, list[dict]]:
@@ -1171,38 +1400,114 @@ async def take_templates():
 
 @app.get("/api/takes/queue")
 async def take_queue():
-    mine = PROJECTS.current()["id"]
-    jobs = [job for job in DIRECTOR.take_jobs() if job_owner(job) == mine]
+    jobs = DIRECTOR.take_jobs(project_id=workspace().project["id"])
     return {"jobs": jobs, "client": DIRECTOR.bridge.status(), "comfy_online": DIRECTOR.comfy.online}
 
 
 @app.post("/api/takes/queue/cancel")
 async def take_queue_cancel():
-    return {"cancelled": await DIRECTOR.cancel_take_jobs()}
+    results = await DIRECTOR.cancel_take_jobs(workspace().project["id"])
+    return {"cancelled": sum(job["status"] in ("cancelled", "cancelling") for job in results), "jobs": results}
 
 
 @app.post("/api/takes/generate")
 async def take_generate(body: dict = Body(...)):
+    current = workspace()
     try:
-        current = workspace()
-        if body.get("shot_id"):   # remember what this shot is generated with, in the director's own wording
-            current.setups.save(str(body["shot_id"]), body)
-        if body.get("prompt"):
-            body = {**body, "prompt": await _english(body["prompt"], "a video generation model", body.get("provider"))}
-        jobs = await DIRECTOR.queue_takes(current.inbox, current.shelf, body, current.pipeline)
-        return {"queued": len(jobs), "shot": jobs[0]["shot"]}
+        count = _count(body.get("count", 1))
+        if not isinstance(body.get("base"), str) or not body["base"]:
+            _err(ValueError("Choose a workflow for this take"), 422)
+        for field in ("images", "bindings"):
+            if body.get(field) is not None and (not isinstance(body[field], dict)
+                                               or not all(isinstance(value, str) for value in body[field].values())):
+                _err(ValueError(f"Invalid {field} selection"), 422)
+        if body.get("pictures") is not None and (not isinstance(body["pictures"], list)
+                                                  or not all(isinstance(value, str) for value in body["pictures"])):
+            _err(ValueError("Invalid reference picture selection"), 422)
+        if body.get("prompt") is not None and not isinstance(body["prompt"], str):
+            _err(ValueError("The prompt must be text"), 422)
+        async with current.queue_lock:
+            key, record = _operation(current, "take", body)
+            if "result" in record:
+                return record["result"]
+            jobs = _operation_jobs(current, key)
+            warning = None
+            if not jobs:
+                shot_id = body.get("shot_id")
+                before = current.setups.load(shot_id) if shot_id else None
+                request = {**body, "_operation_key": key}
+                if body.get("prompt"):
+                    request["prompt"] = await _english(body["prompt"], "a video generation model", body.get("provider"))
+                jobs = await DIRECTOR.queue_takes(current.inbox, current.shelf, request, current.pipeline)
+                if shot_id:
+                    try:
+                        if current.setups.load(shot_id) == before:
+                            current.setups.save(shot_id, {**body, "count": count})
+                        else:
+                            warning = "The setup changed during generation. The newer saved setup was kept."
+                    except (KeyError, OSError, ValueError):
+                        warning = "Takes were queued, but the setup could not be saved."
+            record["result"] = {"queued": len(jobs), "shot": jobs[0]["shot"], "warning": warning}
+            current.queue_operations.save()
+            return record["result"]
     except KeyError as e:
         _err(ValueError(str(e).strip("'\"")), 404)
     except (BlockedError, ComfyError) as e:
         _err(e, 409)
+    except (TypeError, ValueError) as e:
+        _err(e, 422)
 
 
 @app.get("/api/takes/{sha}/base")
-async def take_base(sha: str):
+async def take_base(sha: str, binding: str | None = None):
     import asyncio
     import compose
-    import copy
     from urllib.parse import quote
+    try:
+        bindings = json.loads(binding) if binding else {}
+        if not isinstance(bindings, dict) or not all(isinstance(node, str) for node in bindings.values()):
+            raise ValueError("Invalid workflow node selection")
+    except ValueError as e:
+        _err(e, 422)
+
+    def describe(api, generation):
+        try:
+            return compose.describe(api, generation, bindings)
+        except compose.ComposeError as e:
+            _err(e, 409)
+
+    def paid_nodes(api, info):
+        selected = info["bindings"].get("output")
+        branch = compose.upstream(api, selected) if selected else api
+        return DIRECTOR.paid_nodes(branch if len(branch) > 1 else api)
+
+    if sha.startswith("installed:"):
+        current = workspace()
+        try:
+            shot = current.inbox.sequence_shot(sha.removeprefix("installed:"))
+            if current.inbox.workflow_source is None:
+                raise KeyError(sha)
+            workflow = current.inbox.workflow_source.get(shot["number"])
+            branch = workflow.branches["video"]
+        except KeyError:
+            _err(ValueError("That installed shot or its video branch is no longer available"), 404)
+        slots = []
+        for port, role in zip(branch.ports, ("first", "last")):
+            file = port.source_file
+            exists = bool(file and (Path(current.cfg["comfy_input_dir"]) / file).is_file())
+            slots.append({"slot": role, "file": file, "exists": exists,
+                          "url": f"/api/images/thumb?token={quote('input:' + file)}" if exists else None})
+        generator = next(n for n in workflow.data["nodes"] if n["id"] == branch.generator_id)
+        subgraph = next((graph for graph in (workflow.data.get("definitions") or {}).get("subgraphs", [])
+                         if graph.get("id") == generator.get("type")), {})
+        model_nodes = " ".join(str(node.get("type") or "") for node in [generator, *subgraph.get("nodes", [])]).lower()
+        family = "MiniMax H3" if "minimax" in model_nodes else "LTX" if "ltx" in model_nodes else "installed workflow"
+        return {"name": workflow.file, "shot": shot["name"], "family": family,
+                "kind": "first_last" if len(slots) > 1 else "first" if slots else "fixed",
+                "prompt": branch.prompt, "duration": branch.duration, "duration_locked": True, "slots": slots,
+                "branches": [{"id": role, "label": ROLE_LABELS[role]} for role in ROLES if role in workflow.branches],
+                "bindings": {}, "binding_options": {}, "paid": []}
+
     if sha.startswith("wf:"):  # a new setup starts from the project's workflow file
         if sha[3:] not in JOBS:
             _err(ValueError("Unknown workflow"), 404)
@@ -1210,19 +1515,19 @@ async def take_base(sha: str):
             loaded = await asyncio.to_thread(workspace().pipeline.require, sha[3:])
         except BlockedError as e:
             _err(e, 409)
-        info = copy.deepcopy(loaded["describe"])
+        info = describe(loaded["api"], loaded["generation"])
         for slot in info["slots"]:
             slot["url"] = f"/api/images/thumb?token={quote('input:' + slot['file'])}" if slot["exists"] else None
-        return {**info, "shot": "Unsorted", "name": loaded["file"], "paid": DIRECTOR.paid_nodes(loaded["api"])}
+        return {**info, "shot": "Unsorted", "name": loaded["file"], "paid": paid_nodes(loaded["api"], info)}
     try:
         base = await asyncio.to_thread(INBOX.base, sha)
     except KeyError as e:
         _err(ValueError(str(e).strip("'\"")), 404)
-    info = compose.describe(base["api"], base["generation"])
+    info = describe(base["api"], base["generation"])
     files = [entry["file"] for entry in base["generation"].get("inputs") or []]
     for slot in info["slots"]:
         slot["url"] = f"/api/takes/{sha}/input/{files.index(slot['file'])}" if slot["exists"] else None
-    return {**info, "shot": base["shot"], "name": base["name"], "paid": DIRECTOR.paid_nodes(base["api"])}
+    return {**info, "shot": base["shot"], "name": base["name"], "paid": paid_nodes(base["api"], info)}
 
 
 @app.get("/api/images")
@@ -1343,10 +1648,14 @@ async def review_file(rel: str):
 def _page(file: str, assets):
     # cache-bust static assets so a browser never keeps an outdated script or stylesheet after an update
     html = (WEB / file).read_text(encoding="utf-8")
+    if file == "takes.html":
+        html = html.replace("<head>", f'<head>\n<meta name="director-project" content="{escape(workspace().project["id"])}">', 1)
     for name in assets:
         v = int((WEB / name).stat().st_mtime)
         html = html.replace(f"/static/{name}", f"/static/{name}?v={v}")
-    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+    response = HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
+    response.set_cookie("director_session", ACCESS.session, httponly=True, samesite="strict")
+    return response
 
 
 STUDIO_ASSETS = ("style.css", "takes.css", "takes.js", "generate.js", "assist.js", "plan.js", "studio.js", "setup.js", "story.js", "i18n.js")
@@ -1359,14 +1668,13 @@ ONBOARD_ASSETS = ("style.css", "takes.css", "onboarding.js", "i18n.js")
 async def index():
     if not ONBOARD.finished():   # Director opens only after the guided setup
         return _page("onboarding.html", ONBOARD_ASSETS)
-    return _page("takes.html", STUDIO_ASSETS)
+    return await takes_page()
 
 
-@app.get("/setup-again")
+@app.post("/api/onboarding/reopen")
 async def setup_again():
-    from fastapi.responses import RedirectResponse
     ONBOARD.reopen()
-    return RedirectResponse("/")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------- guided setup
@@ -1466,6 +1774,7 @@ async def onboarding_restart():
 
 @app.get("/takes")
 async def takes_page():
+    await workspace().inbox.start()
     return _page("takes.html", STUDIO_ASSETS)
 
 

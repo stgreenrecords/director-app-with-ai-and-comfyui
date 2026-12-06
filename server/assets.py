@@ -8,14 +8,16 @@ adopt call, which the user's click makes, turns a candidate into a library asset
 from __future__ import annotations
 
 import language
+from compose import save_nodes
 import json
 import random
 import re
 import secrets
-import shutil
-import time
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from store import _atomic_write
 
 SYSTEM_PROMPT = ("You are an expert image-generation engine. You must ALWAYS produce an image. Interpret the request as "
                  "literal visual directions for one photorealistic film still. Keep every referenced person, place and "
@@ -107,7 +109,7 @@ class AssetStudio:
     def _save_state(self, shot_id: str, state: dict):
         folder = self.plans.folder(shot_id, create=True)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "assets.json").write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(folder / "assets.json", state)
 
     def needs(self, shot_id: str) -> dict:
         shot = self.inbox.sequence_shot(shot_id)
@@ -123,7 +125,11 @@ class AssetStudio:
             need_id = f"{kind}:{asset}:{variant}"
             mine = state.get(need_id) or {}
             chosen = mine.get("chosen") or need_id
-            entry, token = self.resolve(chosen)
+            entry = mine.get("chosen_revision")
+            if entry is None:
+                entry, token = self.resolve(chosen)
+            else:
+                token = self._token(entry.get("path"))
             candidates = [c for c in mine.get("candidates") or [] if self._candidate_token(c)]
             if token and entry.get("status") in ("provided", "approved"):
                 status = "ready"
@@ -290,11 +296,10 @@ class AssetStudio:
                    "status": "awaiting_client", "created": now(), "params": {"seed": seed, "prompt": text, "duration": None},
                    "model": "Nano Banana Pro", "progress": None, "error": None, "assets": [], "prompt_id": None,
                    "refs": need["refs"], "client_id": self.director.bridge.selected}
-            self.director.bridge.prepare(job["id"], api, workflow)
+            job["save_node"] = save_nodes(api, "image")[0]
+            self.director.bridge.prepare(job, api, workflow)
             jobs.append(job)
-        async with self.director.lock:
-            self.director.jobs.data.extend(jobs)
-            self.director.jobs.save()
+        await self.director.stage_jobs(jobs)
         return len(jobs)
 
     def _builder(self):
@@ -306,7 +311,8 @@ class AssetStudio:
         loaded = self.pipeline.require("image")
 
         def build(text, names, seed, aspect, prefix):
-            return pipeline_module.set_image_request(loaded["api"], loaded["generator"], text, names, seed, aspect, prefix)
+            return pipeline_module.set_image_request(loaded["api"], loaded["generator"], text, names, seed, aspect, prefix,
+                                                     loaded["save_node"])
         return build, loaded["workflow"]
 
     def _workflow(self) -> dict:
@@ -339,10 +345,21 @@ class AssetStudio:
         library = job.get("scope") == "library"
         state = self._work() if library else self._state(job["shot_id"])
         entry = state.setdefault(job["need"], {})
+        received = entry.setdefault("received", [])
+        changed = False
         for rel in names:
+            job_id = job.get("id")
+            key = f"{job_id}:{rel}" if job_id else None
+            if key and key in received:
+                continue
+            if key:
+                received.append(key)
+            changed = True
             entry.setdefault("candidates", []).append({
                 "id": secrets.token_hex(4), "rel": rel, "created": now(), "seed": job["params"]["seed"],
                 "prompt": job["params"]["prompt"], "refs": job.get("refs") or []})
+        if not changed:
+            return
         if library:
             self._save_work(state)
         else:
@@ -491,11 +508,11 @@ class AssetStudio:
                    "status": "awaiting_client", "created": now(), "params": {"seed": seed, "prompt": text, "duration": None},
                    "model": "Nano Banana Pro", "progress": None, "error": None, "assets": [], "prompt_id": None,
                    "refs": target["refs"], "client_id": self.director.bridge.selected}
-            self.director.bridge.prepare(job["id"], build(text, names, seed, target["aspect"], prefix), workflow)
+            api = build(text, names, seed, target["aspect"], prefix)
+            job["save_node"] = save_nodes(api, "image")[0]
+            self.director.bridge.prepare(job, api, workflow)
             jobs.append(job)
-        async with self.director.lock:
-            self.director.jobs.data.extend(jobs)
-            self.director.jobs.save()
+        await self.director.stage_jobs(jobs)
         return {"queued": len(jobs), "target": target["id"]}
 
     def decide_library(self, target_id: str, candidate_id: str, approve: bool) -> dict:
@@ -526,25 +543,19 @@ class AssetStudio:
         if kind == "location":
             return self.lib_dir / "locations" / asset / "views" / f"{variant}.png", "locations"
         if kind == "prop":
-            return self.lib_dir / "props" / f"{asset}.png", "props"
+            name = f"{asset}.png" if variant == "main" else f"{asset}_{variant}.png"
+            return self.lib_dir / "props" / name, "props"
         return self.lib_dir / "frames" / asset / f"{variant}.png", "frames"
 
     def _file_into_library(self, made_for: str, need: dict, source: Path, status: str, meta: dict) -> str:
         from PIL import Image
         target, section = self._target(need)
         library = self.library()
-        existing = self.variants(library, need["kind"], need["asset"]).get(need["variant"]) or {}
+        previous = self.variants(library, need["kind"], need["asset"]).get(need["variant"])
+        revision = secrets.token_hex(8)
         if target.exists():
-            if existing.get("status") == "provided" and need["kind"] != "frame":
-                # never overwrite what the director supplied: file the new one beside it
-                target = target.with_name(f"{target.stem}_{time.strftime('%Y%m%d-%H%M%S')}.png")
-            else:
-                old = target.parent / "_superseded"
-                old.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(target), str(old / f"{target.stem}_{time.strftime('%Y%m%d-%H%M%S')}.png"))
+            target = target.with_name(f"{target.stem}_{revision}.png")
         target.parent.mkdir(parents=True, exist_ok=True)
-        with Image.open(source) as image:
-            image.convert("RGB").save(target, "PNG")
         rel = target.relative_to(self.root).as_posix()
         shot = {"name": made_for}
         entry = {"path": rel, "status": status, "made_for": made_for, "filed_at": now(), **meta}
@@ -563,15 +574,55 @@ class AssetStudio:
             if variant == base and not holder.get("path"):
                 holder.update(entry)
             elif variant == base:
-                holder.setdefault("variants", {})[f"{base}_{time.strftime('%Y%m%d-%H%M%S')}"] = entry
+                variant = f"{base}_{revision}"
+                holder.setdefault("variants", {})[variant] = entry
             else:
                 holder.setdefault("variants", {})[variant] = entry
         if holder is not None and made_for != "Library":
             used = holder.setdefault("used_in", [])
             if shot["name"] not in used:
                 used.append(shot["name"])
-        self._save_library(library)
+        # Publish a new immutable file before advancing the index. Every old index entry
+        # remains readable if image decoding, staging, or replacing the index fails.
+        with NamedTemporaryFile(dir=target.parent, suffix=".png.tmp", delete=False) as file:
+            staged = Path(file.name)
+        published = False
+        try:
+            with Image.open(source) as image:
+                image.convert("RGB").save(staged, "PNG")
+            staged.rename(target)
+            published = True
+            if previous and previous.get("path") and variant == need["variant"]:
+                self._pin_existing_choices(f"{need['kind']}:{asset}:{variant}", previous)
+            self._save_library(library)
+        except Exception:
+            if published:
+                target.unlink(missing_ok=True)
+            raise
+        finally:
+            staged.unlink(missing_ok=True)
         return f"{need['kind']}:{asset}:{variant}"
+
+    def _pin_existing_choices(self, variant: str, previous: dict):
+        for path in self.plans.dir.glob("*/assets.json"):
+            state = json.loads(path.read_text(encoding="utf-8"))
+            matches = [record for record in state.values() if isinstance(record, dict)
+                       and record.get("chosen") == variant and not record.get("chosen_revision")]
+            if matches:
+                for record in matches:
+                    record["chosen_revision"] = {"path": previous["path"], "status": previous.get("status")}
+                _atomic_write(path, state)
+
+    def _choose(self, shot_id: str, need_id: str, variant_id: str | None) -> dict:
+        entry, token = self.resolve(variant_id) if variant_id else (None, None)
+        if variant_id and not token:
+            raise KeyError("That library image no longer exists")
+        state = self._state(shot_id)
+        record = state.setdefault(need_id, {})
+        record["chosen"] = variant_id
+        record["chosen_revision"] = {"path": entry["path"], "status": entry.get("status")} if entry else None
+        self._save_state(shot_id, state)
+        return self.needs(shot_id)
 
     def _need(self, shot_id: str, need_id: str) -> dict:
         need = next((n for n in self.needs(shot_id)["needs"] if n["id"] == need_id), None)
@@ -591,16 +642,12 @@ class AssetStudio:
         chosen = self._file_into_library(self.inbox.sequence_shot(shot_id)["name"], need, source, "approved", {
             "built_from": built_from, "prompt": candidate.get("prompt"), "seed": candidate.get("seed"),
             "approved_by": "user (Director)"})
-        state = self._state(shot_id)
-        state.setdefault(need_id, {})["chosen"] = chosen
-        self._save_state(shot_id, state)
-        return self.needs(shot_id)
+        return self._choose(shot_id, need_id, chosen)
 
     def adopt(self, shot_id: str, need_id: str, token: str) -> dict:
         """Use an image the director picked or uploaded: an indexed library image is used as is, any other is filed."""
         need = self._need(shot_id, need_id)
         path = self.shelf.path(token)
-        state = self._state(shot_id)
         match = None
         if token.startswith("library:"):
             rel = path.relative_to(self.root).as_posix()
@@ -610,18 +657,11 @@ class AssetStudio:
                         match = variant["id"]
         chosen = match or self._file_into_library(self.inbox.sequence_shot(shot_id)["name"], need, path, "provided",
                                                   {"source": token})
-        state.setdefault(need_id, {})["chosen"] = chosen
-        self._save_state(shot_id, state)
-        return self.needs(shot_id)
+        return self._choose(shot_id, need_id, chosen)
 
     def use_variant(self, shot_id: str, need_id: str, variant_id: str | None) -> dict:
         self._need(shot_id, need_id)
-        if variant_id and not self.resolve(variant_id)[1]:
-            raise KeyError("That library image no longer exists")
-        state = self._state(shot_id)
-        state.setdefault(need_id, {})["chosen"] = variant_id or None
-        self._save_state(shot_id, state)
-        return self.needs(shot_id)
+        return self._choose(shot_id, need_id, variant_id)
 
     def discard(self, shot_id: str, need_id: str, candidate_id: str) -> dict:
         """Remove a candidate from the card. The file stays in ComfyUI's output folder."""

@@ -8,11 +8,19 @@ const el = (tag, cls, text) => {
   if (text !== undefined && text !== null) node.textContent = text;
   return node;
 };
+const projectId = document.querySelector('meta[name="director-project"]')?.content;
+const projectStorage = key => `director.project.${projectId}.${key}`;
 const state = {
-  data: null, shot: localStorage.getItem("takes.shot"), filter: localStorage.getItem("takes.filter") || "pending",
+  data: null, shot: localStorage.getItem(projectStorage("takes.shot")), filter: localStorage.getItem("takes.filter") || "pending",
   sort: localStorage.getItem("takes.sort") || "auto", picked: new Set(), order: [], current: null, detail: null, tab: null,
 };
 const LABEL = { approved: "Approved", rejected: "Rejected", maybe: "Maybe", pending: "" };
+
+function projectPath(path, id = projectId) {
+  const url = new URL(path, location.href);
+  if (id && url.origin === location.origin) url.searchParams.set("project", id);
+  return url.href;
+}
 
 function toast(message, kind = "") {
   const node = el("div", `toast ${kind}`, message);
@@ -74,11 +82,38 @@ function ask({ title, text, fields = [], okLabel = "OK", danger = false }) {
 }
 
 async function api(path, options) {
-  const response = await fetch(path, options && { method: "POST", headers: { "Content-Type": "application/json" },
+  const response = await fetch(projectPath(path), options && { method: "POST", headers: { "Content-Type": "application/json", "X-Director-Request": "1" },
     body: JSON.stringify(options) });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail || response.statusText);
+  if (!response.ok) {
+    const error = new Error(body.detail || response.statusText);
+    error.status = response.status;
+    throw error;
+  }
   return body;
+}
+
+const pendingQueue = new Map();
+async function queueRequest(path, body) {
+  const key = `director.queue:${projectId}:${path}`;
+  const fingerprint = JSON.stringify(body);
+  let pending = pendingQueue.get(key);
+  try { pending ??= JSON.parse(sessionStorage.getItem(key)); } catch {}
+  if (pending?.fingerprint !== fingerprint) pending = {fingerprint, id: crypto.randomUUID()};
+  pendingQueue.set(key, pending);
+  try { sessionStorage.setItem(key, JSON.stringify(pending)); } catch {}
+  const clear = () => {
+    pendingQueue.delete(key);
+    try { sessionStorage.removeItem(key); } catch {}
+  };
+  try {
+    const result = await api(path, {...body, operation_id: pending.id});
+    clear();
+    return result;
+  } catch (error) {
+    if (error.status >= 400 && error.status < 500) clear();
+    throw error;
+  }
 }
 
 function allTakes() {
@@ -162,7 +197,7 @@ async function newShot(takes = [], suggested = "") {
     fields: [{ id: "name", label: "Name", value: suggested, placeholder: "For example: She hears the footstep", required: true },
       { id: "note", label: "What happens in it (optional)", multiline: true, placeholder: "One or two lines for your own reference" }] });
   if (!answer) return;
-  act("/api/sequence", { name: answer.name, note: answer.note, takes }, shot => { takes.forEach(sha => state.picked.delete(sha)); state.shot = shot.id; localStorage.setItem("takes.shot", shot.id); render(); });
+  act("/api/sequence", { name: answer.name, note: answer.note, takes }, shot => { takes.forEach(sha => state.picked.delete(sha)); state.shot = shot.id; localStorage.setItem(projectStorage("takes.shot"), shot.id); render(); });
 }
 function reorderShot(key, delta) {
   const ids = sequenceShots().map(view => view.key);
@@ -214,7 +249,7 @@ function render() {
   const sources = views.filter(view => view.kind === "source" && (state.filter === "hidden" ? view.hidden : Object.values(view.counts).some(Boolean)));
   $("#empty").hidden = views.length > 0;
   if (!views.find(view => view.key === state.shot)) state.shot = (shots[0] || sources[0])?.key || null;
-  const pick = key => { state.shot = key; localStorage.setItem("takes.shot", key); render(); };
+  const pick = key => { state.shot = key; localStorage.setItem(projectStorage("takes.shot"), key); render(); };
   const counts = view => {
     const line = el("span", "counts");
     if (view.kind === "shot" && view.counts.approved) line.append(el("span", "ok", "✓ approved"));
@@ -289,7 +324,7 @@ function playSequence() {
   const note = el("div", "hint", missing.length ? `No approved take yet for: ${missing.map(view => `${view.number} · ${view.label}`).join(", ")}` : "Every shot in the sequence has an approved take.");
   const close = el("button", "btn", "Close · Esc");
   let index = 0;
-  const show = () => { const view = list[index]; video.src = view.approved_take.video_url; caption.textContent = `Shot ${view.number} · ${view.label}   (${index + 1} of ${list.length})`; video.play().catch(() => {}); };
+  const show = () => { const view = list[index]; video.src = projectPath(view.approved_take.video_url); caption.textContent = `Shot ${view.number} · ${view.label}   (${index + 1} of ${list.length})`; video.play().catch(() => {}); };
   video.onended = () => { if (index + 1 < list.length) { index += 1; show(); } };
   close.onclick = () => layer.remove();
   layer.append(caption, video, note, close);
@@ -302,7 +337,7 @@ function inputThumb(take, input) {
   if (input.exists) {
     const image = el("img");
     image.loading = "lazy";
-    image.src = `/api/takes/${take}/input/${input.index}`;
+    image.src = projectPath(`/api/takes/${take}/input/${input.index}`);
     image.onclick = () => zoom(image.src);
     box.append(image);
   } else box.append(el("div", "missing", "not on disk"));
@@ -402,7 +437,7 @@ function card(take) {
   if (take.analysed) {
     const image = el("img");
     image.loading = "lazy";
-    image.src = take.thumb;
+    image.src = projectPath(take.thumb);
     thumb.append(image);
     thumb.onmouseenter = () => {
       if (thumb.querySelector("video")) return;
@@ -490,7 +525,7 @@ async function openReview(sha) {
   try { detail = await api(`/api/takes/${sha}`); } catch (error) { toast(error.message, "err"); return; }
   state.detail = detail;
   $("#review").hidden = false;
-  player.src = detail.video_url;
+  player.src = projectPath(detail.video_url);
   player.playbackRate = Number($("#speed").value);
   player.play().catch(() => {});
   $("#r-title").textContent = detail.name;
@@ -551,7 +586,7 @@ function openSheet() {
   const src = state.detail?.sheets?.[state.tab];
   if (!src) return;
   const image = el("img");
-  image.src = `${src}?t=${encodeURIComponent(state.detail.modified)}`;
+  image.src = projectPath(`${src}?t=${encodeURIComponent(state.detail.modified)}`);
   image.onclick = () => zoom(image.src);
   holder.append(image);
 }
@@ -588,7 +623,7 @@ function stepFrame(delta) {
 function zoom(src) {
   const layer = el("div", "zoomed");
   const image = el("img");
-  image.src = src;
+  image.src = projectPath(src);
   layer.append(image);
   layer.onclick = () => layer.remove();
   document.body.append(layer);

@@ -6,7 +6,7 @@ through Director's own actions (so every change is a known, logged step, and not
 to be allowed to write outside its sandbox), reports what it is doing, and asks the person when only they can
 answer. The page shows every step, what is happening now and what is left.
 
-The assistant talks to Director through `onboard.py` (a small command-line client) over the local HTTP API.
+The assistant returns structured decisions. Director checks and executes the allowed actions for each step.
 """
 from __future__ import annotations
 
@@ -91,6 +91,24 @@ ACTION_TEXT = {   # what the person reads while an action runs
 }
 CONNECT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["ok", "model"],
                   "properties": {"ok": {"type": "boolean"}, "model": {"type": "string"}}}
+STEP_ACTIONS = {
+    "python": ("pip_install",), "environment": ("write_config",), "comfyui": ("write_config",),
+    "comfyui_folders": ("write_config",), "bridge": ("install_bridge",), "workflows": ("install_workflows",),
+    "face_models": ("fetch_face_models",), "project": ("create_project",), "language": ("set_language",),
+    "shortcut": ("create_shortcut",),
+}
+STEP_SETTINGS = {"environment": {"claude_cli", "codex_cli"}, "comfyui": {"comfy_url"},
+                 "comfyui_folders": {"workflows_dir", "comfy_input_dir", "comfy_output_dir", "comfy_custom_nodes_dir"}}
+SETUP_FIELDS = ("action", "key", "value", "name", "folder", "code", "detail", "field")
+SETUP_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["decision", *SETUP_FIELDS, "options"],
+    "properties": {
+        "decision": {"type": "string", "enum": ["action", "ask", "done", "later", "skipped", "failed"]},
+        **{key: {"type": "string"} for key in SETUP_FIELDS},
+        "options": {"type": "array", "items": {"type": "string"}},
+    },
+}
 INSTALL_HELP = {
     "claude": "Install Claude Code from https://claude.com/claude-code (the desktop app includes it, or run "
               "'npm install -g @anthropic-ai/claude-code' with Node.js 18 or newer). Then open a terminal, run 'claude' "
@@ -278,13 +296,11 @@ class Onboarding:
         state = {"steps": [{k: s[k] for k in ("id", "title", "blocking", "state", "detail")} for s in view["steps"]],
                  "answers": view["answers"], "open_question": view["question"]}
         return "\n".join([
-            "You are setting up the Director app on this computer, for the person who installed it. Follow the "
-            "director-onboarding skill below exactly. You are running unattended: nobody reads your chat output. "
-            "Everything the person sees comes from the commands of onboard.py.", "",
+            "You are advising Director's setup for the person who installed it. Director runs the checks and actions. "
+            "Return a single structured decision for the current step. The onboard.py examples below describe the same "
+            "operations for a human using the terminal. Return the decision as data without running commands.", "",
             f"Director's folder (your working folder): {APP}",
             f"Director's Python: {python}",
-            f"Run the client as: \"{python}\" onboard.py <command> ...",
-            f"Director is running at http://127.0.0.1:{self.ctx.port}; onboard.py already knows this.",
             f"Operating system: {platform.platform()}", "",
             "Current state of the setup (continue from here; never redo a step that is done unless a check says it "
             "broke; use the person's answers):", json.dumps(state, ensure_ascii=False, indent=1), "",
@@ -308,8 +324,7 @@ class Onboarding:
         provider = self.state["assistant"]["provider"]
         error, tail = None, ""
         try:
-            tail = self.ctx.assistant.agent(provider, self.agent_request(), APP, timeout=3600,
-                                            env={"DIRECTOR_URL": f"http://127.0.0.1:{self.ctx.port}"})
+            tail = asyncio.run(self._guide(provider))
         except Exception as problem:   # the run is over either way; what is left shows on the page
             error = f"{type(problem).__name__}: {problem}"
         with self.lock:
@@ -325,6 +340,69 @@ class Onboarding:
             self.save()
         if again:   # the person answered while this run was still ending
             self.start_run()
+
+    async def _guide(self, provider: str) -> str:
+        for step in STEP_IDS[1:-1]:
+            if self.state["steps"][step]["state"] in ("done", "skipped", "later"):
+                continue
+            previous = ""
+            for _ in range(10):
+                facts = self.check(step)
+                self.set_step(step, "running", self.state["steps"][step].get("detail") or f"Checking {step}")
+                prompt = "\n".join([
+                    self.agent_request(), f"Current step: {step}.", f"Facts: {json.dumps(facts, default=str)}",
+                    f"Previous action result: {previous}",
+                    f"Allowed actions: {', '.join(STEP_ACTIONS.get(step, ())) or 'none'}.",
+                    f"Allowed settings: {', '.join(sorted(STEP_SETTINGS.get(step, ()))) or 'none'}.",
+                    "Choose action to apply an allowed change, ask to ask the director one question, "
+                    "or done, later, skipped, or failed to report the result. Put user-facing text in detail. "
+                    "Use empty strings and an empty options list for fields you do not need.",
+                ])
+                result = await asyncio.to_thread(self.ctx.assistant.run, provider, prompt, [], SETUP_SCHEMA, 300)
+                data = result["data"]
+                decision = data["decision"]
+                detail = data.get("detail", "")[:3000]
+                if decision == "ask":
+                    if not detail:
+                        raise ValueError("The setup assistant returned an empty question")
+                    self.ask(step, detail, data.get("options") or [], data.get("field") or None)
+                    return detail
+                if decision == "action":
+                    previous = json.dumps(await self._guided_action(step, data, facts), default=str)[:4000]
+                    continue
+                if decision not in ("done", "later", "skipped", "failed"):
+                    raise ValueError("The setup assistant returned an unknown decision")
+                self.set_step(step, decision, detail)
+                break
+            else:
+                self.set_step(step, "failed", "Setup could not resolve this step after repeated checks")
+        self.finish()
+        return "Guided setup finished."
+
+    async def _guided_action(self, step: str, data: dict, facts: dict) -> dict:
+        action = data.get("action")
+        if action not in STEP_ACTIONS.get(step, ()):
+            raise ValueError("That action is outside the current setup step")
+        if action == "write_config":
+            key, value = data.get("key"), data.get("value")
+            if key not in STEP_SETTINGS.get(step, ()):
+                raise ValueError("That setting is outside the current setup step")
+            answers = {a["answer"].strip() for a in self.state["answers"] if a["step"] == step}
+            found = facts.get("found_from_comfyui") or {}
+            if value != found.get(key) and value not in answers:
+                raise ValueError("Use the detected setting or ask the director to supply its value")
+            args = {"key": key, "value": value}
+        elif action == "create_project":
+            answers = {a["answer"].strip() for a in self.state["answers"] if a["step"] == step}
+            name, folder = data.get("name", "").strip(), data.get("folder", "").strip()
+            if name not in answers or (folder and folder not in answers):
+                raise ValueError("Use a project name and folder confirmed by the director")
+            args = {"name": name, "folder": folder}
+        elif action == "set_language":
+            args = {"code": data.get("code")}
+        else:
+            args = {}
+        return await self.action(action, args)
 
     # ------------------------------------------------------------------ checks: facts for the assistant
     def check(self, step: str) -> dict:
@@ -579,9 +657,9 @@ class Onboarding:
 
     # ------------------------------------------------------------------ actions: the only way the setup changes things
     async def action(self, name: str, args: dict) -> dict:
-        method = getattr(self, f"_do_{name}", None)
-        if method is None:
+        if name not in ACTION_TEXT:
             raise ValueError(f"Unknown action {name}")
+        method = getattr(self, f"_do_{name}")
         self.note(ACTION_TEXT.get(name, name).format(**{"key": "", "name": "", **{k: str(v) for k, v in args.items()}}))
         result = method(**args)
         if asyncio.iscoroutine(result):
@@ -614,7 +692,8 @@ class Onboarding:
         source = APP / "bridge"
         target.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-        (target / "web" / "director.json").write_text(json.dumps({"director": f"http://127.0.0.1:{self.ctx.port}"}) + "\n",
+        settings = {"director": f"http://127.0.0.1:{self.ctx.port}", "pairing": self.ctx.bridge_token}
+        (target / "web" / "director.json").write_text(json.dumps(settings) + "\n",
                                                       encoding="utf-8")
         return {"installed": str(target), "points_at": f"http://127.0.0.1:{self.ctx.port}",
                 "next": "ComfyUI must be restarted once to load it"}

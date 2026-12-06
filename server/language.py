@@ -12,9 +12,15 @@ replaces what it displays by looking each text up, so no screen had to be rewrit
 from __future__ import annotations
 
 import ast
+from base64 import b64decode, b64encode
+from contextlib import ExitStack
+from copy import deepcopy
 import json
 import re
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from store import _atomic_write
 
 APP = Path(__file__).resolve().parent.parent
 
@@ -374,6 +380,8 @@ class Content:
     def __init__(self, workspace):
         self.ws = workspace
         self.docs: dict[Path, object] = {}
+        self.originals: dict[Path, bytes] = {}
+        self.inbox_before = deepcopy(workspace.inbox.db.data)
         self.slots: list[tuple[object, object]] = []
         root = Path(workspace.cfg["project_root"])
         self._story(root / "story" / "story.json")
@@ -386,9 +394,11 @@ class Content:
 
     def _load(self, path: Path):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            raw = path.read_bytes()
+            data = json.loads(raw)
         except (OSError, ValueError):
             return None
+        self.originals[path] = raw
         self.docs[path] = data
         return data
 
@@ -455,7 +465,8 @@ class Content:
         walk(self._load(path))
 
     def _takes(self):
-        for record in list(self.ws.inbox.db.data.get("takes", {}).values()):
+        self.takes = deepcopy(self.inbox_before.get("takes", {}))
+        for record in self.takes.values():
             self._slot(record, "note")
 
     def texts(self) -> list[str]:
@@ -468,6 +479,7 @@ class Content:
         return out
 
     def apply(self, translated: dict[str, str]) -> int:
+        self.check_current()
         changed = 0
         for holder, key in self.slots:
             new = translated.get(holder[key])
@@ -475,13 +487,53 @@ class Content:
                 holder[key] = new
                 changed += 1
         for path, data in self.docs.items():
-            path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+            _atomic_write(path, data)
+        self.ws.inbox.db.data["takes"] = self.takes
         self.ws.inbox.db.save()
         self.ws.story.resync()                       # shot names in the sequence, and the readable story.md
         for shot in self.ws.inbox.sequence():        # the readable plan.md of every planned shot
             if (self.ws.plans.folder(shot["id"]) / "plan.json").is_file():
                 self.ws.plans._write(shot["id"], self.ws.plans.load(shot["id"]))
         return changed
+
+    def check_current(self):
+        current = Content(self.ws)
+        if self.originals != current.originals or self.inbox_before != current.inbox_before:
+            raise ValueError("A project changed during translation. Run the language switch again to include the new edits.")
+
+    def written_paths(self):
+        story = self.ws.story.file
+        return {self.ws.inbox.db.path, story, story.with_suffix(".md"), *self.docs,
+                *(path.with_suffix(".md") for path in self.docs if path.name == "plan.json")}
+
+
+def _read_optional(path: Path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def recover_translation(data_dir: Path):
+    """Restore the pre-commit files after a failed or interrupted language switch."""
+    journal = data_dir / "language-transaction.json"
+    if not journal.is_file():
+        return
+    files = json.loads(journal.read_text(encoding="utf-8"))
+    for name, encoded in files.items():
+        path = Path(name)
+        if encoded is None:
+            path.unlink(missing_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            staged = Path(file.name)
+            file.write(b64decode(encoded))
+        try:
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+    journal.unlink()
 
 
 # ---------------------------------------------------------------------------------------------- switching
@@ -570,12 +622,17 @@ class LanguageDesk:
             raise ValueError("Unknown language")
         if self.job and self.job["state"] == "running":
             raise ValueError("A language switch is already running")
+        if (self.file.parent / "language-transaction.json").exists():
+            raise ValueError("Restart Director to recover the interrupted language switch")
+        registry_before = deepcopy(self.projects.file.data)
         target = NAMES[code]
         interface = [] if code == "en" else [(f"t{n}", text) for n, text in enumerate(interface_texts(extra_banks=self.banks()))]
         ui_batches = batches(interface, 5000, 110)
         contents, plan = [], []
         for project in self.projects.list():
             workspace = self.workspace_for(project["id"])
+            if workspace is None:
+                continue
             content = Content(workspace)
             texts = [(f"c{n}", text) for n, text in enumerate(content.texts())]
             contents.append((project, content, texts))
@@ -617,23 +674,49 @@ class LanguageDesk:
                 merged: dict[str, str] = {}
                 for part in results:
                     merged.update(part)
-                # everything came back: only now is anything changed
-                self.saved = {"code": code, "provider": provider, "translated_at": _now(),
-                              "texts": {text: merged[key] for key, text in interface if merged.get(key)}}
-                for project, content, texts in contents:
-                    content.apply({text: merged[key] for key, text in texts if merged.get(key)})
-                    project["language"] = code
-                self.projects.file.save()
-                self.file.parent.mkdir(parents=True, exist_ok=True)
-                self.file.write_text(json.dumps(self.saved, ensure_ascii=False, indent=0), encoding="utf-8")
+                saved = {"code": code, "provider": provider, "translated_at": _now(),
+                         "texts": {text: merged[key] for key, text in interface if merged.get(key)}}
+                self._commit(contents, merged, saved, registry_before)
+                self.saved = saved
                 self._set_current()
                 steps[-1]["done"] = 1
                 self.job.update(state="done", finished=_now())
-            except Exception as error:   # nothing was written: the app stays as it was
+            except Exception as error:
                 self.job.update(state="failed", finished=_now(), error=f"{type(error).__name__}: {error}")
 
         asyncio.create_task(work())
         return self.job
+
+    def _commit(self, contents, translated, saved, registry_before):
+        with ExitStack() as locks:
+            for _, content, _ in contents:
+                locks.enter_context(content.ws.inbox.db.lock)
+            if self.projects.list() != registry_before["projects"]:
+                raise ValueError("The project list changed during translation. Run the language switch again.")
+            for _, content, _ in contents:
+                content.check_current()
+            paths = {self.file, self.projects.file.path}
+            for _, content, _ in contents:
+                paths.update(content.written_paths())
+            before = {str(path): b64encode(raw).decode("ascii") if (raw := _read_optional(path)) is not None else None
+                      for path in paths}
+            journal = self.file.parent / "language-transaction.json"
+            _atomic_write(journal, before)
+            try:
+                for project, content, texts in contents:
+                    content.apply({text: translated[key] for key, text in texts if translated.get(key)})
+                    project["language"] = saved["code"]
+                self.projects.file.save()
+                _atomic_write(self.file, saved)
+                journal.unlink()
+            except Exception:
+                for project, content, _ in contents:
+                    previous = next(p for p in registry_before["projects"] if p["id"] == project["id"])
+                    project.clear()
+                    project.update(previous)
+                    content.ws.inbox.db.data = content.inbox_before
+                recover_translation(self.file.parent)
+                raise
 
 
 def _now() -> str:

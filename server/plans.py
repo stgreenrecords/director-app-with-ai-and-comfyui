@@ -7,11 +7,13 @@ shot_plans/<folder>/plan.md in the layout the shot-planning-review skill reads.
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 from datetime import datetime
 from pathlib import Path
 
 import language
+from store import _atomic_write
 
 SEVERITIES = ("high", "medium", "low")
 STATES = ("open", "fixed", "dismissed")
@@ -120,6 +122,8 @@ class ShotPlans:
 
     def folder(self, shot_id: str, create=False) -> Path:
         shot = self._shot(shot_id)
+        if self.inbox.workflow_source is not None:
+            return self.dir / shot_id
         if not shot.get("plan_dir"):
             if not create:
                 return self.dir / f"{self.inbox.slug(shot['name'])}_{shot_id}"
@@ -161,16 +165,18 @@ class ShotPlans:
             plan["model"] = model or None
         plan["started"] = plan.get("started") or now()
         plan["updated"] = now()
-        if plan.get("status") == "reviewed" and answers is not None:
+        if plan.get("status") == "reviewed" and (answers is not None or model is not None):
             plan["status"] = "draft"  # the plan changed after its review
+            plan["reviewed_content"] = None
         return self._write(shot_id, plan)
 
     def _write(self, shot_id: str, plan: dict) -> dict:
         folder = self.folder(shot_id, create=True)
         folder.mkdir(parents=True, exist_ok=True)
         plan["dependencies"] = self.dependencies(plan["answers"])
-        stored = {k: plan.get(k) for k in ("answers", "model", "status", "findings", "review_log", "started", "updated")}
-        (folder / "plan.json").write_text(json.dumps(stored, indent=1, ensure_ascii=False), encoding="utf-8")
+        stored = {k: plan.get(k) for k in ("answers", "model", "status", "findings", "review_log", "started", "updated",
+                                          "reviewed_content")}
+        _atomic_write(folder / "plan.json", stored)
         (folder / "plan.md").write_text(self.render(shot_id, plan), encoding="utf-8")
         return self.load(shot_id)
 
@@ -336,12 +342,23 @@ class ShotPlans:
             return []
 
     # ------------------------------------------------------------------ review
+    @staticmethod
+    def content_revision(plan: dict) -> str:
+        payload = [plan.get(k) for k in ("shot_id", "name", "number", "model", "answers")]
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def review_snapshot(self, shot_id: str):
+        state = self.load(shot_id)
+        body, images, captions = self.review_material(shot_id)
+        revision = hashlib.sha256(json.dumps([state, body, captions], sort_keys=True, ensure_ascii=False).encode("utf-8"))
+        for path in images:
+            revision.update(hashlib.sha256(path.read_bytes()).digest())
+        return state, body, images, captions, revision.hexdigest()
+
     def review_material(self, shot_id: str) -> tuple[str, list[Path], list[str]]:
         """Plan text with project rules and neighbours, and the images a reviewer should see."""
         plan = self.load(shot_id)
-        folder = self.folder(shot_id)
-        text = (folder / "plan.md").read_text(encoding="utf-8") if (folder / "plan.md").is_file() else \
-            self.render(shot_id, plan)
+        text = self.render(shot_id, plan)
         agents = (self.root / "AGENTS.md").read_text(encoding="utf-8") if (self.root / "AGENTS.md").is_file() else ""
         rules = "\n\n".join(filter(None, (_section(agents, n) for n in ("2", "4", "7", "8", "9"))))[:14000]
         library = self.library()
@@ -447,6 +464,7 @@ class ShotPlans:
         counts = ", ".join(f"{sum(f['severity'] == s for f in fresh)} {s}" for s in SEVERITIES)
         plan.setdefault("review_log", []).append(f"{now()} round {round_number} by {provider}: {len(fresh)} findings ({counts})")
         plan["status"] = "draft" if any(f["state"] == "open" for f in plan["findings"]) else "reviewed"
+        plan["reviewed_content"] = self.content_revision(plan)
         return self._write(shot_id, plan)
 
     @staticmethod
@@ -466,7 +484,8 @@ class ShotPlans:
             raise KeyError("Unknown finding")
         finding["state"] = state
         finding.pop("verify", None)
-        plan["status"] = "draft" if any(f["state"] == "open" for f in plan["findings"]) else "reviewed"
+        pending = any(f["state"] == "open" for f in plan["findings"])
+        plan["status"] = "reviewed" if not pending and plan.get("reviewed_content") == self.content_revision(plan) else "draft"
         return self._write(shot_id, plan)
 
     def apply_verification(self, shot_id: str, results: list, provider: str) -> dict:
@@ -487,5 +506,9 @@ class ShotPlans:
         plan.setdefault("review_log", []).append(
             f"{now()} round {len(plan['review_log']) + 1} (verification) by {provider}: {confirmed} fixes confirmed, "
             f"{reopened} reopened")
-        plan["status"] = "draft" if any(f["state"] == "open" for f in plan["findings"]) else "reviewed"
+        pending = any(f["state"] == "open" or (f["state"] == "fixed" and not str(f.get("verify", "")).startswith("confirmed"))
+                      for f in plan["findings"])
+        plan["status"] = "draft" if pending else "reviewed"
+        if not pending:
+            plan["reviewed_content"] = self.content_revision(plan)
         return self._write(shot_id, plan)

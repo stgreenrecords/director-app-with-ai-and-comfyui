@@ -138,6 +138,36 @@ class AssetTests(unittest.TestCase):
             self.assertEqual(original.getpixel((5, 5)), (90, 120, 90))  # the supplied sheet is kept
         self.assertEqual(len(self.studio.library()["characters"]["Tom"]["variants"]), 1)
 
+    def test_invalid_replacement_leaves_the_approved_reference_readable(self):
+        need = {"kind": "frame", "asset": "shot_fixture", "variant": "first", "title": "First frame"}
+        valid = self.root / "valid.png"
+        invalid = self.root / "broken.png"
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(valid)
+        invalid.write_bytes(b"not an image")
+        variant = self.studio._file_into_library("Shot", need, valid, "approved", {})
+        original, _ = self.studio.resolve(variant)
+        with self.assertRaises(OSError):
+            self.studio._file_into_library("Shot", need, invalid, "approved", {})
+        self.assertEqual(self.studio.resolve(variant)[0], original)
+        with Image.open(self.root / original["path"]) as image:
+            self.assertEqual(image.getpixel((0, 0)), (255, 0, 0))
+
+    def test_prop_variants_and_replacements_keep_the_prior_bytes(self):
+        need = {"kind": "prop", "asset": "phone", "variant": "main", "title": "Phone"}
+        red, green = self.root / "red.png", self.root / "green.png"
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(red)
+        Image.new("RGB", (4, 4), (0, 255, 0)).save(green)
+        original = self.studio._file_into_library("Library", need, red, "approved", {})
+        damaged = self.studio._file_into_library("Library", {**need, "variant": "damaged"}, green, "approved", {})
+        default, _ = self.studio.resolve(original)
+        variant, _ = self.studio.resolve(damaged)
+        self.assertNotEqual(default["path"], variant["path"])
+        self.studio._file_into_library("Library", {**need, "variant": "damaged"}, red, "approved", {})
+        newer, _ = self.studio.resolve(damaged)
+        self.assertNotEqual(newer["path"], variant["path"])
+        with Image.open(self.root / variant["path"]) as image:
+            self.assertEqual(image.getpixel((0, 0)), (0, 255, 0))
+
     def test_frames_unblock_when_everything_else_is_ready_and_feed_the_take_setup(self):
         picture(self.root / "in/back.png", (5, 5, 5))
         picture(self.root / "in/phone.png", (5, 5, 5))

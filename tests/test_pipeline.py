@@ -218,6 +218,36 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(seen(ferry), ["Night_Ferry/shots/b/take_00001_.mp4"])
         self.assertEqual(seen(first), ["First/shots/a/take_00001_.mp4", "video/old_00001_.mp4"])
 
+    def test_equivalent_names_get_unique_scopes_and_folders_cannot_be_registered_twice(self):
+        first = self.projects.add("Night Ferry", str(self.root / "a"))
+        second = self.projects.add("night-ferry", str(self.root / "b"))
+        self.assertNotEqual(first["output_prefix"].casefold(), second["output_prefix"].casefold())
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            self.projects.add("Other film", str(self.root / "a" / ".." / "a"))
+        self.projects.remove(first["id"])
+        third = self.projects.add("Night Ferry", str(self.root / "c"))
+        self.assertNotIn(third["output_prefix"].casefold(),
+                         (first["output_prefix"].casefold(), second["output_prefix"].casefold()))
+
+    def test_legacy_shared_scope_is_retired_without_assigning_media_to_either_project(self):
+        first = self.projects.add("One", str(self.root / "one"))
+        second = self.projects.add("Two", str(self.root / "two"))
+        for project in (first, second):
+            project.update(output_prefix="Shared", inbox_roots=["Shared"])
+        self.projects.file.save()
+        registry = Projects(self.projects.base, self.root / "data", self.projects.list()[0])
+        one = registry.get(first["id"])
+        two = registry.get(second["id"])
+        self.assertNotEqual(one["output_prefix"], two["output_prefix"])
+        for project in (one, two):
+            self.assertEqual(project["unassigned_output_roots"], ["shared"])
+            self.assertIn("shared", registry.cfg_for(project)["inbox_exclude"])
+            self.assertNotIn("Shared", project["inbox_roots"])
+        registry.recover_output(one, "Shared/a.mp4")
+        self.assertEqual(registry.recovered_owner("shared/A.mp4"), one["id"])
+        with self.assertRaisesRegex(ValueError, "already assigned"):
+            registry.recover_output(two, "Shared/a.mp4")
+
     def test_switch_remove_and_bad_input(self):
         self.projects.add("Night Ferry", str(self.root / "ferry"))
         self.assertEqual(self.projects.switch("first")["name"], "First")

@@ -1,4 +1,5 @@
 """Dispatch prepared jobs to the user's existing ComfyUI frontend, never credentials."""
+from copy import deepcopy
 import secrets
 import time
 
@@ -6,10 +7,10 @@ from comfy import ComfyError
 
 
 class NativeBridge:
-    def __init__(self):
+    def __init__(self, jobs):
         self.clients = {}
         self.selected = None
-        self.pending = {}
+        self.jobs = jobs
 
     def heartbeat(self, client_id, authenticated):
         if not isinstance(client_id, str) or not client_id or len(client_id) > 200:
@@ -31,22 +32,36 @@ class NativeBridge:
         if not self.online():
             raise ComfyError('Your ComfyUI client is not connected. Restart ComfyUI once to load the Director bridge, then keep your existing ComfyUI window open.')
 
-    def prepare(self, job_id, output, workflow):
-        self.pending[job_id] = {'job_id': job_id, 'client_id': self.selected,
-                                'output': output, 'workflow': workflow, 'claim': None}
+    @staticmethod
+    def prepare(job, output, workflow):
+        graph = deepcopy(workflow) if isinstance(workflow, dict) else {"nodes": [], "links": [], "version": 0.4}
+        extra = graph.get("extra")
+        graph["extra"] = {**(extra if isinstance(extra, dict) else {}), "director_job_id": job["id"]}
+        job["native"] = {"output": output, "workflow": graph}
 
     def claim(self, client_id):
         if client_id != self.selected or not self.online():
             return None
-        for request in self.pending.values():
-            if request['client_id'] == client_id and request['claim'] is None:
-                request['claim'] = secrets.token_hex(16)
-                # Claims are never reissued: losing a receipt must not double-charge a job.
-                return dict(request)
+        for job in self.jobs:
+            native = job.get("native") or {}
+            if job["status"] == "awaiting_client" and "output" in native and not native.get("claim"):
+                return job, {"job_id": job["id"], "client_id": client_id, "claim": secrets.token_hex(16),
+                             "output": native["output"], "workflow": native["workflow"]}
         return None
 
-    def validate(self, job_id, client_id, claim):
-        request = self.pending.get(job_id)
-        if not request or request['client_id'] != client_id or not claim or request['claim'] != claim:
+    @staticmethod
+    def validate(job, client_id, claim):
+        native = job.get("native") or {}
+        if job.get("client_id") != client_id or not isinstance(claim, str) or not claim or not secrets.compare_digest(
+            (native.get("claim") or "").encode(), claim.encode()
+        ):
             raise ComfyError('Invalid native-client job receipt')
-        return request
+
+    @staticmethod
+    def job_marker(prompt):
+        if not isinstance(prompt, (list, tuple)) or len(prompt) < 4 or not isinstance(prompt[3], dict):
+            return None
+        png = prompt[3].get("extra_pnginfo")
+        workflow = png.get("workflow") if isinstance(png, dict) else None
+        extra = workflow.get("extra") if isinstance(workflow, dict) else None
+        return extra.get("director_job_id") if isinstance(extra, dict) else None

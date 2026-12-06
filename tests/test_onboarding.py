@@ -77,6 +77,7 @@ class SetupTests(unittest.TestCase):
             projects = FakeProjects()
             config_path = str(self.root / "config.json")
             port = 8777
+            bridge_token = "test-pairing"
 
         self.ctx = Ctx
         self.setup = onboarding.Onboarding(Ctx)
@@ -124,6 +125,10 @@ class SetupTests(unittest.TestCase):
         self.setup.state["run"] = {"state": "running", "runs": 1}
         view = self.setup.answered("Harbour Lights")
         self.assertTrue(view["run"]["again"])
+        async def guide(provider):
+            self.ctx.assistant.agent_calls.append(self.setup.agent_request())
+            return "done"
+        self.setup._guide = guide
         self.setup._run_agent()   # the run that was still going ends, and starts the next one
         for _ in range(50):
             if self.ctx.assistant.agent_calls and self.setup.state["run"]["state"] != "running":
@@ -131,6 +136,15 @@ class SetupTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(len(self.ctx.assistant.agent_calls), 2)
         self.assertIn("Harbour Lights", self.ctx.assistant.agent_calls[-1])
+
+    def test_guided_actions_can_only_use_the_current_steps_allowed_operations(self):
+        with self.assertRaisesRegex(ValueError, "outside the current setup step"):
+            asyncio.run(self.setup._guided_action("language", {"action": "install_workflows"}, {}))
+        with self.assertRaisesRegex(ValueError, "detected setting"):
+            asyncio.run(self.setup._guided_action("comfyui_folders", {
+                "action": "write_config", "key": "workflows_dir", "value": "invented",
+            }, {"found_from_comfyui": {}}))
+        self.assertFalse(Path(self.ctx.config_path).exists())
 
     def test_the_request_carries_the_skill_the_state_and_the_client(self):
         self.setup.connect("claude")
@@ -183,7 +197,7 @@ class SetupTests(unittest.TestCase):
         self.assertTrue((target / "__init__.py").is_file())
         self.assertTrue((target / "web" / "director_bridge.js").is_file())
         self.assertEqual(json.loads((target / "web" / "director.json").read_text(encoding="utf-8")),
-                         {"director": "http://127.0.0.1:8777"})
+                         {"director": "http://127.0.0.1:8777", "pairing": "test-pairing"})
         check = self.setup.check("bridge")
         self.assertEqual((check["installed"], check["points_at"], check["connected"]),
                          (True, "http://127.0.0.1:8777", False))

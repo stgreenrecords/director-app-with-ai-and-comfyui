@@ -130,7 +130,8 @@ function paintStoryStatus() {
   const apply = $("#st-apply");
   if (apply) { apply.disabled = !data.can_apply || !data.unlinked || Boolean(story.busy); apply.textContent = data.unlinked ? `Create ${data.unlinked} shot(s) in the sequence` : data.shots.length ? "All shots are in the sequence" : "No shots to create yet"; }
   const why = $("#st-apply-why");
-  if (why) why.textContent = data.can_apply ? (data.unlinked ? "Both challenges and the story review are answered. The shots are created in story order; nothing is generated yet." : "") : `Not yet: ${data.todo}`;
+  if (why) why.textContent = data.workflow_backed ? "This project's shots and durations come from its installed workflows."
+    : data.can_apply ? (data.unlinked ? "Both challenges and the story review are answered. The shots are created in story order; nothing is generated yet." : "") : `Not yet: ${data.todo}`;
   const total = $("#st-total");
   if (total) total.textContent = data.shots.length ? `${data.shots.length} shot(s)${data.seconds ? `, ${Math.round(data.seconds)} seconds in total` : ""}${data.length ? ` · target: ${data.length}` : ""}` : "";
 }

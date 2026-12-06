@@ -7,18 +7,22 @@ import logging
 import random
 import secrets
 import shutil
+import time
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from comfy import ComfyClient, ComfyError
 from native_bridge import NativeBridge
 from converter import ConverterError
-from store import AssetStore, JsonFile, State, make_thumb, safe_copy
+from store import AssetStore, IMAGE_EXT, VIDEO_EXT, JsonFile, State, make_thumb, safe_copy
+from projects import owner
 from references import ReferenceCatalog
 from workflows import ROLE_LABELS, ROLES, UPSTREAM, BlockedError, Branch, ShotWorkflow, WorkflowLibrary
 
 log = logging.getLogger("director")
 ACTIVE = ("submitting", "awaiting_client", "client_submitting", "queued", "running")
+UNCONFIRMED = ("client_submitting", "submission_unknown")
+CLAIM_TIMEOUT = 120
 
 
 def now() -> str:
@@ -31,23 +35,25 @@ class Director:
         data_dir = Path(cfg["data_dir"])
         data_dir.mkdir(parents=True, exist_ok=True)
         self.comfy = ComfyClient(cfg["comfy_url"], data_dir)
-        self.bridge = NativeBridge()
         self.library = WorkflowLibrary(cfg, self.comfy.object_info)
         self.state = State(data_dir / "state.json")
         self.jobs = JsonFile(data_dir / "jobs.json", [])
+        self.bridge = NativeBridge(self.jobs.data)
         self.assets = AssetStore(Path(cfg["assets_dir"]))
         self.references = ReferenceCatalog(cfg["project_root"], self.assets, self.state)
         self.lock = asyncio.Lock()
         self._poll_task = None
         self.last_queue = None
         self._missing: dict[str, int] = {}
+        self._history_check = 0.0
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self):
-        # A restart loses in-memory prepared requests. Never automatically resubmit them.
         for job in self.jobs.data:
-            if job['status'] in ('submitting', 'awaiting_client', 'client_submitting'):
-                job.update(status='error', error='Director restarted before receiving the native-client receipt. Check ComfyUI history before generating again.', finished=now())
+            if job["status"] == "submitting" or (job["status"] == "awaiting_client" and not job.get("native")):
+                job.update(status="error", error="Director stopped before this job was ready for ComfyUI.", finished=now())
+            elif job["status"] == "client_submitting":
+                self._mark_unknown(job)
         self.jobs.save()
         await self.comfy.refresh_object_info()
         # Native frontend owns the only execution websocket; it forwards progress.
@@ -333,7 +339,7 @@ class Director:
             api = built["api"]
             prefix = self.cfg["output_prefix"].format(nn=sw.nn, role=role, seed=seed, shot=sw.number)
             api[str(br.save_id)]["inputs"]["filename_prefix"] = prefix
-            self.bridge.prepare(job['id'], api, built['workflow'])
+            self.bridge.prepare(job, api, built['workflow'])
             job.update(status='awaiting_client', client_id=self.bridge.selected,
                        inputs=sources, save_node=str(br.save_id))
         except (BlockedError, ConverterError, ComfyError) as e:
@@ -355,12 +361,21 @@ class Director:
         info = self.comfy.object_info()
         return sorted({n.get("class_type") for n in api.values() if (info.get(n.get("class_type")) or {}).get("api_node")})
 
+    async def _shelf_input(self, shelf, token):
+        import hashlib
+        name = shelf.comfy_input_name(token)
+        if name:
+            return name
+        path = shelf.path(token)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+        return await self.comfy.upload_image(path, f"{digest}_{path.name}", self.cfg["comfy_input_subfolder"])
+
     async def queue_takes(self, inbox, shelf, body: dict, pipeline=None) -> list[dict]:
         """Queue `count` new seeds of the workflow stored in an existing take, with optional changes."""
         import compose
-        import hashlib
-        import re
         self.bridge.require()
+        if inbox.workflow_source is not None:
+            return await self._queue_installed_takes(inbox, shelf, body)
         base_id = str(body.get("base") or "")
         if base_id.startswith("wf:"):
             loaded = await asyncio.to_thread(pipeline.require, base_id[3:])
@@ -369,7 +384,20 @@ class Director:
         else:
             base = await asyncio.to_thread(inbox.base, base_id)
         api, generation = base["api"], base["generation"]
-        paid = self.paid_nodes(api)
+        bindings = body.get("bindings")
+        if bindings is not None and not isinstance(bindings, dict):
+            raise BlockedError("Workflow bindings must map roles to node IDs")
+        try:
+            info = compose.describe(api, generation, bindings)
+        except compose.ComposeError as e:
+            raise BlockedError(str(e)) from e
+        if not info["bindings"].get("output"):
+            raise BlockedError("Choose a video save node for this workflow")
+        absent = [key for key, values in info["binding_options"].items() if len(values) > 1 and key not in info["bindings"]]
+        if absent:
+            raise BlockedError(f"Choose the workflow node for {', '.join(absent)} before queueing")
+        branch = compose.upstream(api, info["bindings"]["output"])
+        paid = self.paid_nodes(branch if len(branch) > 1 else api)
         if paid:
             raise BlockedError(f"This take was made with a hosted, paid node ({', '.join(paid)}). "
                                "Batch generation in Director is for local models only.")
@@ -379,21 +407,11 @@ class Director:
             raise BlockedError("Number of takes must be a whole number") from None
         if not 1 <= count <= 30:
             raise BlockedError("Queue between 1 and 30 takes at a time")
-        info = compose.describe(api, generation)
-
-        async def comfy_name(token):
-            name = shelf.comfy_input_name(token)
-            if name:
-                return name
-            path = shelf.path(token)
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
-            return await self.comfy.upload_image(path, f"{digest}_{path.name}", self.cfg["comfy_input_subfolder"])
-
         try:
-            images = {slot: await comfy_name(token) for slot, token in (body.get("images") or {}).items() if token}
+            images = {slot: await self._shelf_input(shelf, token) for slot, token in (body.get("images") or {}).items() if token}
             pictures = None
             if body.get("pictures") is not None:
-                pictures = [await comfy_name(token) for token in body["pictures"] if token]
+                pictures = [await self._shelf_input(shelf, token) for token in body["pictures"] if token]
         except KeyError as e:
             raise BlockedError(f"Image not found: {e}") from e
         for slot in info["slots"]:
@@ -402,16 +420,16 @@ class Director:
                 raise BlockedError(f"The {slot['slot']} image of this take ({slot['file']}) is no longer in ComfyUI's "
                                    "input folder. Choose an image for it.")
         shot_id = body.get("shot_id") or None
-        shot, prefix = base["shot"], None
+        shot = base["shot"]
+        model = (info["family"] or "take").split()[0]
+        prefix = f"{inbox.prefix}/unsorted/{model}"
         if shot_id:
             try:
                 target = inbox.sequence_shot(shot_id)
             except KeyError as e:
                 raise BlockedError("That shot is no longer in the sequence") from e
             shot = f"{target['number']} · {target['name']}"
-            prefix = f"{inbox.prefix}/shots/{inbox.slug(target['name'])}/{(info['family'] or 'take').split()[0]}"
-        elif base_id.startswith("wf:"):
-            prefix = f"{inbox.prefix}/unsorted/{(info['family'] or 'take').split()[0]}"
+            prefix = f"{inbox.prefix}/shots/{target['id']}--{inbox.slug(target['name'])}/{model}"
         prompt = body.get("prompt")
         if isinstance(prompt, str) and not prompt.strip():
             raise BlockedError("The prompt is empty")
@@ -419,7 +437,7 @@ class Director:
         for _ in range(count):
             try:
                 new_api, record = compose.compose(api, generation, prompt=prompt, duration=body.get("duration"),
-                                                  images=images or None, pictures=pictures, prefix=prefix)
+                                                  images=images or None, pictures=pictures, prefix=prefix, bindings=bindings)
             except compose.ComposeError as e:
                 raise BlockedError(str(e)) from e
             job = {"id": secrets.token_hex(6), "kind": "take", "shot_key": "TAKES", "shot": shot, "shot_id": shot_id, "role": "video",
@@ -429,89 +447,183 @@ class Director:
                               "width": None, "height": None, "duration": record.get("duration") or info["duration"]},
                    "changes": {k: v for k, v in record.items() if k != "prompt"}, "base": body.get("base"),
                    "base_name": base["name"], "model": info["family"], "workflow_file": None, "workflow_sha256": None,
+                   "save_node": info["bindings"]["output"], "operation_key": body.get("_operation_key"),
                    "progress": None, "error": None, "assets": [], "prompt_id": None, "client_id": self.bridge.selected}
-            self.bridge.prepare(job["id"], new_api, base["workflow"])
+            self.bridge.prepare(job, new_api, base["workflow"])
             jobs.append(job)
-        async with self.lock:
-            self.jobs.data.extend(jobs)
-            self.jobs.save()
+        await self.stage_jobs(jobs)
         return jobs
+
+    async def _queue_installed_takes(self, inbox, shelf, body):
+        from pipeline import parse_api
+
+        library = inbox.workflow_source
+        shot = inbox.sequence_shot(body.get("shot_id"))
+        if body.get("base") != f"installed:{shot['id']}":
+            raise BlockedError("Choose this shot's installed workflow")
+        workflow = library.get(shot["number"])
+        branch = workflow.branches.get("video")
+        if branch is None:
+            raise BlockedError("This installed workflow has no video branch")
+        duration = body.get("duration")
+        if duration not in (None, "") and (branch.duration is None or float(duration) != float(branch.duration)):
+            raise BlockedError("This shot uses the duration saved in its installed workflow")
+        count = int(body.get("count", 1))
+        if not 1 <= count <= 30:
+            raise BlockedError("Queue between 1 and 30 takes per shot")
+        if body.get("pictures"):
+            raise BlockedError("This shot uses the image ports in its installed video branch")
+        ports = {role: port.index for role, port in zip(("first", "last"), branch.ports)}
+        inject = {}
+        for role, token in (body.get("images") or {}).items():
+            if not token:
+                continue
+            if role not in ports:
+                raise BlockedError(f"The installed video branch does not take a {role} frame")
+            inject[ports[role]] = await self._shelf_input(shelf, token)
+        prefix = f"{inbox.prefix}/shots/{shot['id']}--{inbox.slug(shot['name'])}/video"
+        requested = body.get("prompt")
+        if requested is not None and (not isinstance(requested, str) or not requested.strip()):
+            raise BlockedError("The prompt is empty")
+        jobs = []
+        for _ in range(count):
+            seed = random.randint(0, 2 ** 48)
+            try:
+                built = library.build(workflow, "video", {"seed": seed, "prompt": requested}, inject)
+            except ConverterError as e:
+                raise BlockedError(str(e)) from e
+            api = built["api"]
+            if self.paid_nodes(api):
+                raise BlockedError("Batch video generation is for local models only")
+            save_node = str(branch.save_id)
+            api[save_node]["inputs"]["filename_prefix"] = prefix
+            family = parse_api(api, inbox.cfg.get("comfy_input_dir"))["model_family"]
+            job = {"id": secrets.token_hex(6), "kind": "take", "shot_key": workflow.key, "shot_id": shot["id"],
+                   "shot": shot["name"], "role": "video", "project": inbox.cfg.get("project_id"),
+                   "label": f"{shot['name']} · take", "status": "awaiting_client", "created": now(),
+                   "params": {"seed": seed, "prompt": requested or branch.prompt, "duration": branch.duration},
+                   "base": body["base"], "base_name": workflow.file, "workflow_file": workflow.file, "model": family,
+                   "workflow_sha256": workflow.sha256, "save_node": save_node, "operation_key": body.get("_operation_key"),
+                   "progress": None, "error": None, "assets": [], "prompt_id": None}
+            self.bridge.prepare(job, api, built["workflow"])
+            jobs.append(job)
+        await self.stage_jobs(jobs)
+        return jobs
+
+    async def stage_jobs(self, jobs: list[dict]):
+        async with self.lock:
+            start = len(self.jobs.data)
+            self.jobs.data.extend(jobs)
+            try:
+                self.jobs.save()
+            except OSError:
+                del self.jobs.data[start:]
+                raise
 
     def _workspace(self, job: dict, part: str):
         """The inbox or studio of the project a job belongs to (jobs can finish after a project switch)."""
         resolver = getattr(self, "workspace_for", None)
         if resolver is not None:
-            from projects import owner
             workspace = resolver(owner(job))
             return getattr(workspace, part, None)
         return getattr(self, part, None)
 
-    def take_jobs(self, limit: int = 80) -> list[dict]:
+    def take_jobs(self, limit: int = 80, project_id: str | None = None) -> list[dict]:
         keep = ("id", "shot", "label", "status", "created", "started", "finished", "progress", "error", "model",
                 "base_name", "position", "outputs", "project")
-        jobs = [j for j in self.jobs.data if j.get("kind") in ("take", "asset")][-limit:]
+        jobs = [j for j in self.jobs.data if j.get("kind") in ("take", "asset")
+                and (project_id is None or owner(j) == project_id)]
+        active = [j for j in jobs if j["status"] in ACTIVE + ("submission_unknown", "cancelling")]
+        recent = jobs[-limit:]
+        ids = {j["id"] for j in active + recent}
         return [{k: j.get(k) for k in keep} | {"seed": j["params"]["seed"], "duration": j["params"].get("duration"),
                                                "kind": j.get("kind"), "what": j.get("label")}
-                for j in reversed(jobs)]
+                for j in reversed(jobs) if j["id"] in ids]
 
-    async def cancel_take_jobs(self) -> int:
-        cancelled = 0
+    async def cancel_take_jobs(self, project_id: str) -> list[dict]:
+        results = []
         for job in list(self.jobs.data):
-            if job.get("kind") in ("take", "asset") and job["status"] in ("awaiting_client", "queued", "running"):
-                await self.cancel(job["id"])
-                cancelled += 1
-        return cancelled
+            if owner(job) != project_id or job.get("kind") not in ("take", "asset"):
+                continue
+            if job["status"] not in ("awaiting_client", "queued", "running", *UNCONFIRMED):
+                continue
+            try:
+                await self.cancel(job["id"], project_id)
+                results.append({"id": job["id"], "status": job["status"]})
+            except Exception as error:
+                results.append({"id": job["id"], "status": job["status"], "error": str(error)})
+        return results
 
     async def claim_native_job(self, client_id):
         async with self.lock:
-            request = self.bridge.claim(client_id)
-            if request:
-                job = next(j for j in self.jobs.data if j['id'] == request['job_id'])
-                job.update(status='client_submitting')
-                self.jobs.save()
-            return request
+            claimed = self.bridge.claim(client_id)
+            if claimed:
+                job, request = claimed
+                previous = dict(job)
+                job.update(status="client_submitting", client_id=client_id, claimed_at=time.time(),
+                           native={"claim": request["claim"]})
+                try:
+                    self.jobs.save()
+                except OSError:
+                    job.clear()
+                    job.update(previous)
+                    raise
+                return request
+            return None
 
     async def native_receipt(self, job_id, body):
         async with self.lock:
-            self.bridge.validate(job_id, body.get('client_id'), body.get('claim'))
-            job = next(j for j in self.jobs.data if j['id'] == job_id)
-            if job['status'] != 'client_submitting':
+            job = next((j for j in self.jobs.data if j["id"] == job_id), None)
+            if job is None:
+                raise ComfyError("The native job is no longer recorded")
+            self.bridge.validate(job, body.get('client_id'), body.get('claim'))
+            if job["status"] not in UNCONFIRMED:
                 return job  # An acknowledgement retry never submits again.
             result = body.get('result') or {}
-            if body.get('error'):
-                job.update(status='error', error=str(body['error'])[:600], finished=now())
-            elif isinstance(result.get('prompt_id'), str) and result['prompt_id']:
-                job.update(status='queued', prompt_id=result['prompt_id'], queue_number=result.get('number'))
+            previous = dict(job)
+            if isinstance(result, dict) and isinstance(result.get("prompt_id"), str) and result["prompt_id"]:
+                job.update(status="queued", prompt_id=result["prompt_id"], queue_number=result.get("number"), error=None)
+            elif body.get("error"):
+                self._mark_unknown(job, str(body["error"])[:300])
             else:
                 raise ComfyError('Native client did not return a prompt ID')
-            self.jobs.save()
-            # Keep only receipt identity for idempotency, discard the prepared graph.
-            self.bridge.pending[job_id].pop('output', None)
-            self.bridge.pending[job_id].pop('workflow', None)
+            try:
+                self.jobs.save()
+            except OSError:
+                job.clear()
+                job.update(previous)
+                raise
             return job
 
-    async def cancel(self, job_id: str):
-        job = next((j for j in self.jobs.data if j["id"] == job_id), None)
-        if not job:
-            raise KeyError(job_id)
-        if job['status'] == 'awaiting_client':
-            self.bridge.pending.pop(job_id, None)
-            job.update(status='cancelled', finished=now())
-        elif job['status'] == 'client_submitting':
-            raise ComfyError('Your ComfyUI client is submitting this job; wait for its receipt before cancelling.')
-        if job["status"] == "queued":
-            await self.comfy.delete_from_queue(job["prompt_id"])
-            job.update(status="cancelled", finished=now())
-        elif job["status"] == "running":
-            await self.comfy.interrupt(job["prompt_id"])
-            job.update(status="cancelling")
+    @staticmethod
+    def _mark_unknown(job, detail=None):
+        message = "Submission is unconfirmed. Director will check ComfyUI's queue and history before this job can be cancelled."
+        job.update(status="submission_unknown", error=f"{message} {detail}" if detail else message)
+
+    async def cancel(self, job_id: str, project_id: str | None = None):
         async with self.lock:
+            job = next((j for j in self.jobs.data if j["id"] == job_id
+                        and (project_id is None or owner(j) == project_id)), None)
+            if not job:
+                raise KeyError(job_id)
+            if job["status"] == "awaiting_client":
+                job.pop("native", None)
+                job.update(status="cancelled", finished=now())
+            elif job["status"] in UNCONFIRMED:
+                raise ComfyError("This job has no ComfyUI receipt yet. Its submission will not be repeated.")
+            elif job["status"] == "queued":
+                await self.comfy.delete_from_queue(job["prompt_id"])
+                job.update(status="cancelling", cancel_pending=True)
+            elif job["status"] == "running":
+                await self.comfy.interrupt(job["prompt_id"])
+                job.update(status="cancelling")
             self.jobs.save()
         return job
 
-    async def clear_finished(self):
+    async def clear_finished(self, project_id: str):
         async with self.lock:
-            self.jobs.data[:] = [j for j in self.jobs.data if j["status"] in ACTIVE + ("cancelling",)]
+            self.jobs.data[:] = [j for j in self.jobs.data if owner(j) != project_id
+                                 or j["status"] in ACTIVE + ("submission_unknown", "cancelling")]
             self.jobs.save()
 
     # ------------------------------------------------------------------ polling
@@ -532,6 +644,7 @@ class Director:
     async def poll_once(self):
         q = await self.comfy.ping()
         self.last_queue = q
+        history = await self._reconcile_submissions(q)
         if q is None:
             return
         if self.comfy._object_info is None:
@@ -554,11 +667,13 @@ class Director:
             if pid in pending:
                 job["position"] = pending[pid] + 1
                 continue
-            hist = await self.comfy.history(pid)
+            hist = history.get(pid) or await self.comfy.history(pid)
             if hist is None:
                 self._missing[pid] = self._missing.get(pid, 0) + 1
                 if self._missing[pid] > 15:
-                    job.update(status="error", error="Job disappeared from ComfyUI (restarted?)", finished=now())
+                    cancelled = job["status"] == "cancelling" and job.get("cancel_pending")
+                    job.update(status="cancelled" if cancelled else "error",
+                               error=None if cancelled else "Job disappeared from ComfyUI (restarted?)", finished=now())
                     changed = True
                 continue
             await self._finish(job, hist)
@@ -566,6 +681,41 @@ class Director:
         if changed:
             async with self.lock:
                 self.jobs.save()
+
+    async def _reconcile_submissions(self, queue) -> dict:
+        jobs = {job["id"]: job for job in self.jobs.data if job["status"] in UNCONFIRMED}
+        if not jobs:
+            return {}
+        queue = queue or {}
+        items = [*queue.get("queue_pending", []), *queue.get("queue_running", [])]
+        history = {}
+        if self.last_queue is not None and time.monotonic() >= self._history_check:
+            self._history_check = time.monotonic() + 10
+            try:
+                history = await self.comfy.recent_history()
+            except Exception:
+                log.debug("Could not check recent ComfyUI history", exc_info=True)
+            items += [entry.get("prompt") for entry in history.values()]
+        matches = {}
+        for item in items:
+            marker = self.bridge.job_marker(item)
+            if isinstance(marker, str) and marker in jobs and isinstance(item[1], str):
+                matches.setdefault(marker, set()).add(item[1])
+        changed = False
+        async with self.lock:
+            for job_id, job in jobs.items():
+                if job["status"] not in UNCONFIRMED:
+                    continue
+                prompt_ids = matches.get(job_id, set())
+                if len(prompt_ids) == 1:
+                    job.update(status="queued", prompt_id=next(iter(prompt_ids)), error=None)
+                    changed = True
+                elif job["status"] == "client_submitting" and time.time() - job.get("claimed_at", 0) >= CLAIM_TIMEOUT:
+                    self._mark_unknown(job)
+                    changed = True
+            if changed:
+                self.jobs.save()
+        return history
 
     async def _finish(self, job: dict, hist: dict):
         status = hist.get("status") or {}
@@ -579,45 +729,38 @@ class Director:
             job.update(status="cancelled" if msg == "Interrupted" else "error", error=msg, finished=now())
             return
         outputs = hist.get("outputs") or {}
-        if job.get("kind") == "asset":
-            made = []
-            for output in outputs.values():
-                for value in output.values():
-                    if isinstance(value, list):
-                        made += [f for f in value if isinstance(f, dict) and f.get("filename") and f.get("type") == "output"]
-            names = ["/".join(p for p in (f.get("subfolder", "").replace("\\", "/"), f["filename"]) if p) for f in made]
-            studio = self._workspace(job, "studio")
-            if studio is not None and names:
-                studio.finished(job, names)
-            job.update(status="done" if names else "error", finished=now(), progress=100, outputs=names,
-                       error=None if names else "Finished without an image")
-            return
-        if job.get("kind") == "take":
-            # The take inbox picks the file up from ComfyUI's output folder; only say which shot it belongs to.
-            made = []
-            for output in outputs.values():
-                for value in output.values():
-                    if isinstance(value, list):
-                        made += [f for f in value if isinstance(f, dict) and f.get("filename") and f.get("type") == "output"]
-            names = ["/".join(p for p in (f.get("subfolder", "").replace("\\", "/"), f["filename"]) if p) for f in made]
-            inbox = self._workspace(job, "inbox")
-            for name in names:
+        kind = job.get("kind")
+        if kind in ("asset", "take"):
+            extensions = IMAGE_EXT if kind == "asset" else VIDEO_EXT
+            save = job.get("save_node")
+            groups = [files for node_id, output in outputs.items()
+                      if (not save or str(node_id) == str(save)) and (files := self._media_files(output, extensions))]
+            names = list(dict.fromkeys(groups[0])) if len(groups) == 1 else []
+            if names and kind == "asset":
+                studio = self._workspace(job, "studio")
+                if studio is not None:
+                    try:
+                        studio.finished(job, names)
+                    except KeyError:
+                        job.update(status="error", finished=now(), outputs=names,
+                                   error="The shot was removed before its images could be filed. ComfyUI kept the files.")
+                        return
+            if names and kind == "take":
+                inbox = self._workspace(job, "inbox")
                 if inbox is not None and job.get("shot_id"):
-                    inbox.expect(name, job["shot_id"])
+                    for name in names:
+                        inbox.expect(name, job["shot_id"])
+            media = "image" if kind == "asset" else "video"
             job.update(status="done" if names else "error", finished=now(), progress=100, outputs=names,
-                       error=None if names else "Finished without output files")
+                       error=None if names else f"Finished without a verifiable {media} from the expected output node")
             return
-        files = []
-        node_out = outputs.get(job.get("save_node")) or {}
-        for key, val in node_out.items():
-            if isinstance(val, list):
-                files += [f for f in val if isinstance(f, dict) and f.get("filename")]
-        if not files:  # fall back to any output files
-            for o in outputs.values():
-                for val in o.values():
-                    if isinstance(val, list):
-                        files += [f for f in val if isinstance(f, dict) and f.get("filename") and f.get("type") == "output"]
-        for f in files:
+        extensions = VIDEO_EXT if job["role"] == "video" else IMAGE_EXT
+        node_out = outputs.get(str(job.get("save_node"))) or {}
+        files = list(dict.fromkeys(self._media_files(node_out, extensions)))
+        for rel in files:
+            path = PurePosixPath(rel)
+            f = {"filename": path.name, "subfolder": "" if path.parent == PurePosixPath(".") else path.parent.as_posix(),
+                 "type": "output"}
             aid = self.assets.new_id(job["shot_key"], job["role"])
             meta = {"created": now(), "job_id": job["id"], "seed": job["params"]["seed"], "prompt": job["params"]["prompt"],
                     "width": job["params"]["width"], "height": job["params"]["height"],
@@ -636,6 +779,24 @@ class Director:
         job.update(status="done", finished=now(), progress=100)
         if not files:
             job.update(status="error", error="Finished without output files")
+
+    @staticmethod
+    def _media_files(output: dict, extensions: set[str]) -> list[str]:
+        names = []
+        for value in output.values():
+            if not isinstance(value, list):
+                continue
+            for item in value:
+                if not isinstance(item, dict) or item.get("type") != "output":
+                    continue
+                filename = item.get("filename")
+                if not isinstance(filename, str) or Path(filename).suffix.lower() not in extensions:
+                    continue
+                folder = str(item.get("subfolder") or "").replace("\\", "/")
+                path = PurePosixPath(folder) / filename
+                if not path.is_absolute() and ".." not in path.parts and ":" not in path.as_posix() and "\\" not in filename:
+                    names.append(path.as_posix())
+        return names
 
     # ------------------------------------------------------------------ approve / archive
     def import_environment(self, number: int, role: str, body: dict) -> dict:

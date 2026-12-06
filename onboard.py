@@ -18,6 +18,7 @@ It talks to the running Director over its local HTTP API; it changes nothing its
 from __future__ import annotations
 
 import json
+from http.cookiejar import CookieJar
 import os
 import sys
 import urllib.error
@@ -38,9 +39,14 @@ def director_url() -> str:
 
 def call(path: str, body: dict | None = None):
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    request = urllib.request.Request(director_url() + path, data=data, headers={"Content-Type": "application/json"})
+    base = director_url()
+    request = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json",
+                                                                     "X-Director-Request": "1"})
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
     try:
-        with urllib.request.urlopen(request, timeout=3600) as response:
+        with opener.open(base + "/", timeout=15):
+            pass
+        with opener.open(request, timeout=3600) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         try:

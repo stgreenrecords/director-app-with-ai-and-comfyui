@@ -28,7 +28,7 @@ function goStep(step) { go("shot", state.shot, step); }
 
 function parkPlan() {
   const node = $("#plan");
-  if (node.parentElement !== document.body) { node.hidden = true; node.classList.remove("inline"); document.body.append(node); plan.shot = null; }
+  if (node.parentElement !== document.body) { node.hidden = true; node.classList.remove("inline"); document.body.append(node); clearPlanView(); }
 }
 
 function render() {
@@ -141,7 +141,9 @@ async function renderBoard(main) {
   list.append(banner);
   if (!data.shots.length) {
     const empty = el("div", "box");
-    empty.append(el("strong", "", "No shots yet"), el("p", "hint", "Shots come from the story: write the idea, have it challenged, split the script into shots and create them from the Story page."));
+    empty.append(el("strong", "", "No shots yet"), el("p", "hint", data.workflow_backed
+      ? "No installed SHOT workflows were found in the configured ComfyUI folder."
+      : "Shots come from the story: write the idea, have it challenged, split the script into shots and create them from the Story page."));
     list.append(empty);
   }
   data.shots.forEach((row, index) => {
@@ -156,7 +158,8 @@ async function renderBoard(main) {
     up.onclick = () => reorderShot(row.key, -1);
     down.onclick = () => reorderShot(row.key, 1);
     order.append(up, down);
-    line.append(num, name, ...STEPS.map(([step]) => chip(step, stepText(row, step).text, stepText(row, step).cls)), order);
+    line.append(num, name, ...STEPS.map(([step]) => chip(step, stepText(row, step).text, stepText(row, step).cls)));
+    if (!data.workflow_backed) line.append(order);
     list.append(line);
   });
   if (data.unsorted) {
@@ -338,8 +341,8 @@ function paintAssets(data, holder) {
   }
 }
 
-function thumbUrl(token, width) { return `/api/images/thumb?token=${encodeURIComponent(token)}${width ? "&width=" + width : ""}`; }
-function fileUrl(token) { return `/api/images/file?token=${encodeURIComponent(token)}`; }
+function thumbUrl(token, width) { return projectPath(`/api/images/thumb?token=${encodeURIComponent(token)}${width ? "&width=" + width : ""}`); }
+function fileUrl(token) { return projectPath(`/api/images/file?token=${encodeURIComponent(token)}`); }
 
 function assetCard(data, need) {
   const shotKey = data.shot_id;
@@ -688,7 +691,7 @@ async function queueShots() {
     send.textContent = "Queuing…";
     const shots = rows.filter(row => row.tick.checked).map(row => ({ id: row.shot.id, count: Number(row.count.value) || row.shot.count }));
     try {
-      const result = await api("/api/sequence/queue", { shots, provider: $("#assistant").value });
+      const result = await queueRequest("/api/sequence/queue", { shots, provider: $("#assistant").value });
       toast(`${result.takes} take(s) queued for ${result.queued.length} shot(s).`, "ok");
       result.skipped.forEach(item => toast(`${item.shot}: ${item.why}`, "err"));
       finish();
@@ -705,12 +708,12 @@ function renderQueueView(main) {
   const holder = el("div", "view");
   const head = el("div", "shot-head");
   head.append(el("h2", "", "Queue"));
-  const cancel = el("button", "btn btn-archive", "Cancel all waiting and running");
-  cancel.onclick = async () => { try { const result = await api("/api/takes/queue/cancel", {}); toast(`${result.cancelled} job(s) cancelled`); await pollQueue(); render(); } catch (error) { toast(error.message, "err"); } };
+  const cancel = el("button", "btn btn-archive", "Cancel this project's waiting and running jobs");
+  cancel.onclick = async () => { await cancelProjectQueue(); render(); };
   head.append(cancel);
   holder.append(head, el("p", "hint", "Everything Director sent to ComfyUI: images and takes. Jobs run through your ComfyUI window, one after another."));
   const list = el("ul", "queue-list wide");
-  const text = { awaiting_client: "waiting for ComfyUI", client_submitting: "submitting", queued: "queued", running: "running", done: "done", error: "failed", cancelled: "cancelled", cancelling: "cancelling" };
+  const text = { awaiting_client: "waiting for ComfyUI", client_submitting: "submitting", submission_unknown: "submission unconfirmed", queued: "queued", running: "running", done: "done", error: "failed", cancelled: "cancelled", cancelling: "cancelling" };
   (queueJobs || []).forEach(job => {
     const row = el("li");
     row.append(el("span", "q-label", `${job.kind === "asset" ? "Image" : "Take"} · ${job.what || job.shot}`));

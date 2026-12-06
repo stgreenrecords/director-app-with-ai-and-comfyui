@@ -142,16 +142,33 @@ class StoryBoard:
     def _reconcile(self, story: dict) -> bool:
         """Keep the split and the sequence in step: every sequence shot has a row; rows of removed shots are unlinked."""
         sequence = {shot["id"]: shot for shot in self.inbox.sequence()}
+        workflow_backed = self.inbox.workflow_source is not None
         changed = False
         for row in story["shots"]:
             if row.get("shot_id") and row["shot_id"] not in sequence:
+                row["detached_shot_id"] = row["shot_id"]
                 row["shot_id"] = None
+                changed = True
+            if row.get("detached_shot_id") in sequence and not row.get("shot_id"):
+                row["shot_id"] = row.pop("detached_shot_id")
                 changed = True
         linked = {row.get("shot_id") for row in story["shots"]}
         for shot_id, shot in sequence.items():
             if shot_id not in linked:
-                story["shots"].append({"id": "r" + secrets.token_hex(4), "title": shot["name"], "action": shot.get("note") or "",
-                                       "purpose": "", "seconds": None, "shot_id": shot_id})
+                row = {"id": "r" + secrets.token_hex(4), "title": shot["name"], "action": shot.get("note") or "",
+                       "purpose": "", "seconds": None, "shot_id": shot_id}
+                story["shots"].append(row)
+                changed = True
+        if workflow_backed:
+            for row in story["shots"]:
+                shot = sequence.get(row.get("shot_id"))
+                if shot and (row["title"], row.get("seconds")) != (shot["name"], shot["seconds"]):
+                    row.update(title=shot["name"], seconds=shot["seconds"])
+                    changed = True
+            rows = {row["shot_id"]: row for row in story["shots"] if row.get("shot_id") in sequence}
+            ordered = [rows[shot_id] for shot_id in sequence] + [row for row in story["shots"] if row.get("shot_id") not in rows]
+            if ordered != story["shots"]:
+                story["shots"] = ordered
                 changed = True
         return changed
 
@@ -161,7 +178,7 @@ class StoryBoard:
             return hashlib.sha1("\x1f".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:12]
         return {"idea": digest(*(story[k] for k in ("idea", "logline", "format", "length", "genre"))),
                 "split": digest(*(f"{row['id']}" for row in story["shots"])),
-                "text": digest(story["script"], *(f"{r['title']}|{r['action']}" for r in story["shots"]))}
+                "text": digest(story["script"], *(tuple(row.get(key) for key in ROW_FIELDS) for row in story["shots"]))}
 
     def _view(self, story: dict) -> dict:
         keys = self._keys(story)
@@ -181,13 +198,13 @@ class StoryBoard:
                            "passed": bool(rounds) and open_count == 0, "changed": changed,
                            "last": last and {k: last.get(k) for k in ("at", "provider", "verdict", "strengths", "questions",
                                                                       "upgrades")}}
-        sequence = {shot["id"]: number for number, shot in enumerate(self.inbox.sequence(), 1)}
+        sequence = {shot["id"]: shot.get("number", number) for number, shot in enumerate(self.inbox.sequence(), 1)}
         rows = [{**row, "number": index, "sequence_number": sequence.get(row.get("shot_id"))}
                 for index, row in enumerate(story["shots"], 1)]
-        for row, after in zip(rows, rows[1:]):   # what the last stitching check said about this join
-            row["join_check"] = story["joins"].get(f"{row['id']}>{after['id']}")
-        for row in rows:                           # how hard the last story review found this shot pulls the viewer on
-            row["pull_check"] = story["curve"].get(row["id"])
+        for row, after in zip(rows, rows[1:]):
+            row["join_check"] = None if gate["split"]["changed"] else story["joins"].get(f"{row['id']}>{after['id']}")
+        for row in rows:
+            row["pull_check"] = None if gate["review"]["changed"] else story["curve"].get(row["id"])
         unlinked = [row for row in rows if not row.get("shot_id")]
         total = sum(float(row["seconds"]) for row in rows if isinstance(row.get("seconds"), (int, float)))
         if not story["idea"].strip():
@@ -214,7 +231,8 @@ class StoryBoard:
             step, todo = "done", "The story is planned and its shots are in the sequence."
         return {**story, "shots": rows, "gate": gate, "step": step, "todo": todo, "seconds": total,
                 "unlinked": len(unlinked),
-                "can_apply": gate["idea"]["passed"] and gate["split"]["passed"] and gate["review"]["passed"],
+                "can_apply": self.inbox.workflow_source is None and gate["idea"]["passed"] and gate["split"]["passed"] and gate["review"]["passed"],
+                "workflow_backed": self.inbox.workflow_source is not None,
                 "modes": MODES, "skill": [entry["file"] for name in (SKILL, STITCHING, REVIEW)
                                           for entry in load_skill(self.cfg["project_root"], name)],
                 "folder": str(self.dir)}
@@ -301,6 +319,9 @@ class StoryBoard:
 
     def _push_names(self, story: dict):
         """A shot renamed or re-ordered in the story is renamed and re-ordered in the sequence."""
+        if self.inbox.workflow_source is not None:
+            self._reconcile(story)
+            return
         sequence = {shot["id"]: shot for shot in self.inbox.sequence()}
         for row in story["shots"]:
             shot = sequence.get(row.get("shot_id"))
@@ -451,9 +472,20 @@ class StoryBoard:
             lines += [f"### {entry['file']}", "", entry["text"], ""]
         return lines
 
-    def challenge_request(self, stage: str) -> str:
+    def challenge_snapshot(self, stage: str) -> tuple[str, str]:
         story = self._raw()
-        self._reconcile(story)
+        if self._reconcile(story):
+            self._write(story)
+        return self.challenge_request(stage, story), self._revision(story)
+
+    @staticmethod
+    def _revision(story: dict) -> str:
+        return hashlib.sha256(json.dumps(story, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def challenge_request(self, stage: str, story: dict | None = None) -> str:
+        if story is None:
+            story = self._raw()
+            self._reconcile(story)
         if stage not in STAGES:
             raise ValueError("Unknown stage")
         if stage == "review":
@@ -539,9 +571,11 @@ class StoryBoard:
             lines += [f"### {entry['file']}", "", entry["text"], ""]
         return "\n".join(lines)
 
-    def add_round(self, stage: str, data: dict, provider: str) -> dict:
+    def add_round(self, stage: str, data: dict, provider: str, expected_revision: str | None = None) -> dict:
         story = self._raw()
         self._reconcile(story)
+        if expected_revision is not None and self._revision(story) != expected_revision:
+            raise ValueError("The story changed during review. Run it again on the current draft.")
         keys = self._keys(story)
         number = sum(1 for r in story["rounds"] if r["stage"] == stage) + 1
         story["findings"] = [f for f in story["findings"] if not (f["stage"] == stage and f["state"] == "open")]

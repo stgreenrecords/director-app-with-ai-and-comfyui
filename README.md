@@ -67,7 +67,7 @@ The first start opens the guided setup instead of the app.
    The page lists every step with its result, shows what is happening now and what is left, and shows the assistant's questions with buttons to answer. The assistant changes things only through a fixed set of actions (install libraries, save a setting, copy the bridge, copy the workflows, download the face models, create the project, save the language, create the shortcut); everything else it can only look at.
 3. **Restart and open.** One click restarts Director with its new settings and opens it.
 
-Steps that cannot be finished right away (for example model downloads, or restarting ComfyUI) are marked "left for later" with exact instructions. The Setup page inside Director shows the same checks at any time, and "Run the guided setup again" repeats the setup.
+Steps that cannot be finished right away (for example model downloads, or restarting ComfyUI) are marked "left for later" with exact instructions. The Setup page inside Director shows the same checks at any time, and "Run the guided setup again" repeats the setup. The assistant returns structured decisions. Director checks each action against the current step before executing it.
 
 ## Working with Director
 
@@ -78,6 +78,10 @@ Steps that cannot be finished right away (for example model downloads, or restar
 5. Review the takes, mark the ones you like, approve the final take. "Play approved takes" plays the film so far.
 
 The **Setup** page shows the project, the connection to ComfyUI, and for each job which workflow is used and whether it is ready.
+
+Choose **Installed SHOT workflows** as the project's shot source when the files in the configured ComfyUI workflows folder already define the sequence. Director reads the shot numbers, branches and saved video durations from those files. Plans and takes stay attached to the workflow shot IDs. Video generation uses the installed video branch through the native ComfyUI window.
+
+After upgrading an existing installation, use **Install or repair the ComfyUI bridge** in Setup and restart ComfyUI. Director can recover a submitted job using its receipt or matching queue or history entry. An unconfirmed submission stays visible in Queue.
 
 ## Workflows
 
@@ -106,7 +110,7 @@ Director is a professional film tool. Horror, violence, crime, grief and difficu
 ## Privacy
 
 - Director runs on your computer and listens only on `127.0.0.1`.
-- It stores no passwords, keys or tokens. The assistant and ComfyUI use their own sign-ins.
+- The assistant and ComfyUI use their own sign-ins. Director stores a local browser session secret and a separate pairing secret for its ComfyUI extension.
 - What you write (idea, script, prompts) is sent to the assistant you connected when you ask it to work on it, and prompts and images are sent to a model provider when you generate with a paid image model. Local video generation stays on your computer.
 
 ## Tests

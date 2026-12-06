@@ -118,6 +118,34 @@ class ComposeTests(unittest.TestCase):
         with self.assertRaises(compose.ComposeError):
             compose.compose(no_seed, LTX_GEN)
 
+    def test_explicit_bindings_limit_changes_to_the_selected_branch(self):
+        graph = {
+            "a": {"class_type": "PrimitiveString", "inputs": {"value": "short"}},
+            "b": {"class_type": "PrimitiveString", "inputs": {"value": "the longer prompt"}},
+            "d1": {"class_type": "PrimitiveInt", "_meta": {"title": "Duration A"}, "inputs": {"value": 4}},
+            "d2": {"class_type": "PrimitiveInt", "_meta": {"title": "Duration B"}, "inputs": {"value": 5}},
+            "gen": {"class_type": "VideoGeneration", "inputs": {"seed": 5, "a": ["a", 0], "b": ["b", 0],
+                                                               "d1": ["d1", 0], "d2": ["d2", 0]}},
+            "take": {"class_type": "SaveVideo", "inputs": {"video": ["gen", 0], "filename_prefix": "video"}},
+            "preview": {"class_type": "SaveVideo", "inputs": {"video": ["other", 0], "filename_prefix": "preview"}},
+            "other": {"class_type": "VideoGeneration", "inputs": {"seed": 8}},
+        }
+        generation = {"prompts": [{"node": key, "text": graph[key]["inputs"]["value"], "role": "positive"}
+                                  for key in ("a", "b")]}
+        with self.assertRaisesRegex(compose.ComposeError, "output"):
+            compose.compose(graph, generation, prompt="replacement", prefix="new")
+        with self.assertRaisesRegex(compose.ComposeError, "prompt, duration"):
+            compose.compose(graph, generation, prompt="replacement", prefix="new", bindings={"output": "take"})
+        edited, _ = compose.compose(graph, generation, prompt="replacement", duration=7, prefix="new",
+                                    bindings={"output": "take", "prompt": "a", "duration": "d2"})
+        self.assertNotIn("preview", edited)
+        self.assertNotIn("other", edited)
+        self.assertEqual(edited["a"]["inputs"]["value"], "replacement")
+        self.assertEqual(edited["b"]["inputs"]["value"], "the longer prompt")
+        self.assertEqual(edited["d1"]["inputs"]["value"], 4)
+        self.assertEqual(edited["d2"]["inputs"]["value"], 7)
+        self.assertEqual(graph["take"]["inputs"]["filename_prefix"], "video")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -206,9 +206,11 @@ def parse_api(api: dict, input_dir=None) -> dict:
             "parameters": parameters, "inputs": files, "save_prefix": prefixes[0] if prefixes else None}
 
 
-def image_generator(api: dict, object_info: dict) -> str | None:
+def image_generator(api: dict, object_info: dict, output: str | None = None) -> str | None:
     """The node that makes the picture in an image workflow: the one feeding the save node's images."""
-    for item in api.values():
+    for node_id, item in api.items():
+        if output is not None and node_id != output:
+            continue
         inputs = item.get("inputs") or {}
         if str(item.get("class_type", "")).startswith("Save") and is_link(inputs.get("images")):
             source = str(inputs["images"][0])
@@ -218,9 +220,13 @@ def image_generator(api: dict, object_info: dict) -> str | None:
 
 
 def set_image_request(api: dict, generator: str, text: str, images: list[str], seed: int, aspect: str | None,
-                      prefix: str) -> dict:
+                      prefix: str, output: str | None = None) -> dict:
     """Fill an image workflow's API prompt: prompt text, reference images, seed, aspect ratio and save folder."""
-    new = copy.deepcopy(api)
+    options = compose.save_nodes(api, "image")
+    output = output or (options[0] if len(options) == 1 else None)
+    if output not in options:
+        raise compose.ComposeError("Choose the image save node for this workflow in Setup")
+    new = copy.deepcopy(compose.upstream(api, output))
     inputs = new[generator]["inputs"]
     owner = compose._literal_owner(new, generator, "prompt")
     if owner is None:
@@ -240,13 +246,7 @@ def set_image_request(api: dict, generator: str, text: str, images: list[str], s
         new["director_images"] = {"class_type": "BatchImagesNode", "_meta": {"title": "Director · references"},
                              "inputs": {f"images.image{i}": [f"director_image_{i + 1}", 0] for i in range(len(images))}}
         inputs["images"] = ["director_images", 0]
-    saved = False
-    for item in new.values():
-        if isinstance((item.get("inputs") or {}).get("filename_prefix"), str):
-            item["inputs"]["filename_prefix"] = prefix
-            saved = True
-    if not saved:
-        raise compose.ComposeError("The image workflow has no save node")
+    new[output]["inputs"]["filename_prefix"] = prefix
     # loaders the workflow came with are no longer read by anything
     while True:
         used = {str(v[0]) for item in new.values() for v in (item.get("inputs") or {}).values() if is_link(v)}
@@ -259,10 +259,11 @@ def set_image_request(api: dict, generator: str, text: str, images: list[str], s
 
 
 class Pipeline:
-    def __init__(self, cfg, comfy, choices: dict | None = None):
+    def __init__(self, cfg, comfy, choices: dict | None = None, image_output: str | None = None):
         self.cfg, self.comfy = cfg, comfy
         self.dir = Path(cfg["workflows_dir"])
         self.choices = dict(choices or {})
+        self.image_output = image_output
         self._cache: dict[str, tuple] = {}
 
     # ------------------------------------------------------------------ files
@@ -406,7 +407,7 @@ class Pipeline:
         if not saves:
             problems.append(("error", "No save node is active, so nothing would be written.",
                              "Add or unmute the Save node at the end of the workflow."))
-        if not describe["prompt_node"]:
+        if not describe["prompt_node"] and not describe["binding_options"].get("prompt"):
             problems.append(("error", "Director cannot find a text prompt that reaches the model.",
                              "Connect a text prompt to the positive conditioning or to the generator's prompt input."))
         if not compose.seed_slots(api):
@@ -414,7 +415,11 @@ class Pipeline:
                              "Connect a seed (noise) node if you want Director to vary takes."))
         kind = self.kind_of(name)
         if spec["kind"] == "image":
-            if not loaded["generator"]:
+            options = compose.save_nodes(api, "image")
+            output = self.image_output or (options[0] if len(options) == 1 else None)
+            if output not in options:
+                problems.append(("error", "The image workflow needs a selected save node.", "Choose its image output in Setup."))
+            elif not image_generator(api, info, output):
                 problems.append(("error", "The save node is not fed by an image generator with a prompt input.",
                                  "Connect the image generator's output to the Save Image node."))
         elif kind != spec["kind"]:
@@ -436,6 +441,9 @@ class Pipeline:
         report.update(family=loaded["generation"]["model_family"], nodes=len(api), modified=loaded["modified"],
                       paid=paid, models=sorted({m["file"] for m in loaded["generation"]["models"]}),
                       duration=describe["duration"], wires=self._wires(loaded, spec["kind"]))
+        if role == "image":
+            report["output_options"] = [{"id": node, "label": label(node)} for node in compose.save_nodes(api, "image")]
+            report["output"] = self.image_output
         return report
 
     @staticmethod
@@ -479,4 +487,8 @@ class Pipeline:
             more = f" (and {len(blocking) - 1} more; see Setup)" if len(blocking) > 1 else ""
             raise BlockedError(f"The {report['label']} workflow {report['file'] or ''} has a problem: {first['text']} "
                                f"{first['fix']}{more}")
-        return self.load(report["file"])
+        loaded = self.load(report["file"])
+        if role == "image":
+            output = self.image_output or report["output_options"][0]["id"]
+            return {**loaded, "save_node": output, "generator": image_generator(loaded["api"], self._object_info(), output)}
+        return loaded

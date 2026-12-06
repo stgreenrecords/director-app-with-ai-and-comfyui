@@ -7,6 +7,7 @@ or editing any workflow file.
 from __future__ import annotations
 
 import copy
+import math
 import random
 import re
 
@@ -56,34 +57,80 @@ def titled(api: dict, pattern: str, numeric=True) -> list[str]:
     return found
 
 
-def duration_of(api: dict):
-    nodes = titled(api, r"\bduration\b")
-    return api[nodes[0]]["inputs"]["value"] if nodes else None
-
-
-def picture_node(api: dict):
+def save_nodes(api: dict, media: str) -> list[str]:
+    result = []
     for node_id, node in api.items():
-        if any(key.startswith(REFERENCE_PREFIX) for key in node.get("inputs") or {}):
-            return node_id
-    return None
+        inputs = node.get("inputs") or {}
+        kind = str(node.get("class_type", "")).lower()
+        if not isinstance(inputs.get("filename_prefix"), str) or inputs.get("save_output") is False:
+            continue
+        is_video = "video" in kind or "video" in inputs or str(inputs.get("format", "")).startswith("video/")
+        if is_video == (media == "video"):
+            result.append(node_id)
+    return result
 
 
-def describe(api: dict, generation: dict) -> dict:
+def upstream(api: dict, terminal: str) -> dict:
+    included = set()
+    pending = [terminal]
+    while pending:
+        key = pending.pop()
+        if key in included or key not in api:
+            continue
+        included.add(key)
+        pending.extend(str(value[0]) for value in (api[key].get("inputs") or {}).values() if is_link(value))
+    return {key: node for key, node in api.items() if key in included}
+
+
+def _selected(options: list[str], bindings: dict, key: str):
+    requested = bindings.get(key)
+    if requested is not None:
+        if requested not in options:
+            raise ComposeError(f"The selected {key} node is no longer available")
+        return requested
+    return options[0] if len(options) == 1 else None
+
+
+def describe(api: dict, generation: dict, bindings: dict | None = None) -> dict:
     """What can be changed on this base and its current values."""
-    prompts = generation.get("prompts") or []
+    bindings = bindings or {}
+    outputs = save_nodes(api, "video")
+    output = _selected(outputs, bindings, "output")
+    graph = upstream(api, output) if output else api
+    # Older metadata and synthetic graphs may omit all links on a save node.
+    if len(graph) <= 1:
+        graph = api
+    prompts = [p for p in generation.get("prompts") or [] if str(p["node"]) in graph]
     positive = [p for p in prompts if p.get("role") == "positive"] or [p for p in prompts if p.get("role") != "negative"]
-    main = max(positive, key=lambda p: len(p["text"]), default=None)
+    prompt_nodes = list(dict.fromkeys(str(p["node"]) for p in positive))
+    prompt = _selected(prompt_nodes, bindings, "prompt")
+    main = next((p for p in positive if str(p["node"]) == prompt), None)
+    duration_nodes = titled(graph, r"\bduration\b")
+    duration = _selected(duration_nodes, bindings, "duration")
+    picture_nodes = [node_id for node_id, node in graph.items()
+                     if any(key.startswith(REFERENCE_PREFIX) for key in node.get("inputs") or {})]
+    picture = _selected(picture_nodes, bindings, "pictures")
     slots = []
     for entry in generation.get("inputs") or []:
+        if str(entry["node"]) not in graph:
+            continue
         for role in entry["roles"]:
             if role["role"] == "frame guide" and role.get("frame_idx") in (0, -1):
                 slots.append({"slot": "first" if role["frame_idx"] == 0 else "last", "node": entry["node"],
                               "file": entry["file"], "exists": entry["exists"]})
-            elif role["role"].startswith("semantic reference Picture"):
+            elif role["role"].startswith("semantic reference Picture") and (not picture or
+                  not role.get("node") or str(role["node"]) == picture):
                 slots.append({"slot": f"picture{int(role['role'].split()[-1])}", "node": entry["node"],
                               "file": entry["file"], "exists": entry["exists"]})
     names = {slot["slot"] for slot in slots}
-    if picture_node(api):
+    indices = {"output": outputs, "prompt": prompt_nodes, "duration": duration_nodes, "pictures": picture_nodes}
+    selections = {"output": output, "prompt": prompt, "duration": duration, "pictures": picture}
+    for name in sorted(names):
+        matching = list(dict.fromkeys(str(slot["node"]) for slot in slots if slot["slot"] == name))
+        indices[name] = matching
+        selections[name] = _selected(matching, bindings, name)
+    slots = [slot for slot in slots if str(slot["node"]) == selections[slot["slot"]]]
+    if picture_nodes:
         kind = "pictures"
     elif {"first", "last"} <= names:
         kind = "first_last"
@@ -91,17 +138,26 @@ def describe(api: dict, generation: dict) -> dict:
         kind = "first"
     else:
         kind = "fixed"
-    return {"kind": kind, "prompt": main["text"] if main else None, "prompt_node": main["node"] if main else None,
-            "slots": sorted(slots, key=lambda s: s["slot"]), "duration": duration_of(api),
-            "seeds": len(seed_slots(api)), "family": generation.get("model_family")}
+    options = {key: [{"id": node, "label": (api[node].get("_meta") or {}).get("title") or api[node]["class_type"]}
+                     for node in nodes] for key, nodes in indices.items() if nodes}
+    return {"kind": kind, "prompt": main["text"] if main else None, "prompt_node": prompt,
+            "slots": sorted(slots, key=lambda s: s["slot"]), "duration": graph[duration]["inputs"]["value"] if duration else None,
+            "seeds": len(seed_slots(graph)), "family": generation.get("model_family"),
+            "binding_options": options, "bindings": {key: value for key, value in selections.items() if value is not None}}
 
 
 def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=None, images=None, pictures=None,
-            prefix=None) -> tuple[dict, dict]:
+            prefix=None, bindings=None) -> tuple[dict, dict]:
     """-> (new API prompt, record of what was set). `images` maps slot ("first"/"last") to a ComfyUI input
     name; `pictures` is the full ordered list of ComfyUI input names for a reference-picture workflow."""
-    new = copy.deepcopy(api)
-    info = describe(new, generation)
+    info = describe(api, generation, bindings)
+    chosen = info["bindings"]
+    unresolved = [key for key, options in info["binding_options"].items() if len(options) > 1 and key not in chosen]
+    if unresolved:
+        raise ComposeError(f"Choose the workflow node for {', '.join(unresolved)} before queueing")
+    output = chosen.get("output")
+    branch = upstream(api, output) if output else api
+    new = copy.deepcopy(branch if len(branch) > 1 else api)
     record = {}
     slots = seed_slots(new)
     if not slots:
@@ -124,15 +180,20 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
         record["prompt"] = prompt
 
     if duration not in (None, ""):
-        nodes = titled(new, r"\bduration\b")
-        if not nodes:
+        node_id = chosen.get("duration")
+        if not node_id:
             raise ComposeError("This workflow has no Duration setting that Director can change")
-        current = new[nodes[0]]["inputs"]["value"]
-        value = float(duration)
-        if value <= 0 or value > 30:
+        current = new[node_id]["inputs"]["value"]
+        try:
+            value = float(duration)
+        except (ValueError, TypeError) as error:
+            raise ComposeError("Give a numeric duration in seconds") from error
+        if not math.isfinite(value) or value <= 0 or value > 30:
             raise ComposeError("Duration must be between 0 and 30 seconds")
-        new[nodes[0]]["inputs"]["value"] = int(round(value)) if isinstance(current, int) else value
-        record["duration"] = new[nodes[0]]["inputs"]["value"]
+        if isinstance(current, int) and not value.is_integer():
+            raise ComposeError("This workflow requires a whole number of seconds")
+        new[node_id]["inputs"]["value"] = int(value) if isinstance(current, int) else value
+        record["duration"] = new[node_id]["inputs"]["value"]
 
     by_slot = {slot["slot"]: slot for slot in info["slots"]}
     for slot, name in (images or {}).items():
@@ -142,7 +203,7 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
         record.setdefault("images", {})[slot] = name
 
     if pictures is not None:
-        holder = picture_node(new)
+        holder = chosen.get("pictures")
         if holder is None:
             raise ComposeError("This workflow does not take reference pictures")
         if not 1 <= len(pictures) <= MAX_PICTURES:
@@ -167,12 +228,8 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
         record["pictures"] = list(pictures)
 
     if prefix:
-        saved = False
-        for node in new.values():
-            if isinstance((node.get("inputs") or {}).get("filename_prefix"), str):
-                node["inputs"]["filename_prefix"] = prefix
-                saved = True
-        if not saved:
-            raise ComposeError("This workflow has no save node")
+        if not output:
+            raise ComposeError("This workflow has no video save node")
+        new[output]["inputs"]["filename_prefix"] = prefix
         record["prefix"] = prefix
     return new, record

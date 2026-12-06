@@ -26,7 +26,12 @@ function paintHealth() {
 
   const select = $("#project");
   if (document.activeElement !== select) {
-    select.replaceChildren(...health.projects.map(project => { const option = el("option", "", project.name); option.value = project.id; return option; }));
+    select.replaceChildren(...health.projects.map(project => {
+      const option = el("option", "", project.shared_root_with ? `${project.name} (folder already registered)` : project.name);
+      option.value = project.id;
+      option.disabled = Boolean(project.shared_root_with);
+      return option;
+    }));
     const fresh = el("option", "", "New project…");
     fresh.value = "__new";
     select.append(fresh);
@@ -52,7 +57,7 @@ async function openProject(id) {
   try { await api("/api/projects/switch", { id }); } catch (error) { toast(error.message, "err"); paintHealth(); return; }
   localStorage.setItem("studio.view", "sequence");
   localStorage.removeItem("takes.shot");
-  location.reload();
+  location.assign(projectPath(location.pathname, id));
 }
 
 async function newProject() {
@@ -63,10 +68,11 @@ async function newProject() {
       { id: "blurb", label: "What it is, as the assistant should call it (optional)", placeholder: "For example: the short thriller \"Night Ferry\"" }],
     okLabel: "Create project" });
   if (!answer) { paintHealth(); return; }
-  try { await api("/api/projects", answer); } catch (error) { toast(error.message, "err"); paintHealth(); return; }
+  let project;
+  try { project = await api("/api/projects", answer); } catch (error) { toast(error.message, "err"); paintHealth(); return; }
   localStorage.setItem("studio.view", "setup");
   localStorage.removeItem("takes.shot");
-  location.reload();
+  location.assign(projectPath(location.pathname, project.id));
 }
 
 async function editProject(project) {
@@ -144,10 +150,11 @@ function paintSetup(data, holder) {
       text: `Director stops listing this project. Nothing is deleted: its folder ${project.root} and everything in it stay as they are.`,
       okLabel: "Remove from list", danger: true });
     if (!sure) return;
-    try { await api(`/api/projects/${project.id}`, { remove: true }); } catch (error) { toast(error.message, "err"); return; }
+    let result;
+    try { result = await api(`/api/projects/${project.id}`, { remove: true }); } catch (error) { toast(error.message, "err"); return; }
     localStorage.setItem("studio.view", "sequence");
     localStorage.removeItem("takes.shot");
-    location.reload();
+    location.assign(projectPath(location.pathname, result.current));
   };
   card.firstChild.append(el("span", "grow"), edit, fresh, drop);
   const facts = el("dl", "setup-facts");
@@ -156,6 +163,56 @@ function paintSetup(data, holder) {
   fact("The assistant calls it", project.blurb);
   fact("Look in image prompts", project.look);
   fact("New images and takes are saved under", `ComfyUI output / ${project.output_prefix}`);
+  const source = el("label", "sel flow-pick");
+  source.append(el("span", "", "Shot source"));
+  const sourceSelect = el("select");
+  for (const [id, label] of [["sequence", "Story sequence"], ["workflows", "Installed SHOT workflows"]]) {
+    const option = el("option", "", label);
+    option.value = id;
+    sourceSelect.append(option);
+  }
+  sourceSelect.value = project.shot_source || "sequence";
+  sourceSelect.onchange = async () => {
+    try {
+      await api(`/api/projects/${project.id}`, {shot_source: sourceSelect.value});
+      location.reload();
+    } catch (error) { toast(error.message, "err"); sourceSelect.value = project.shot_source || "sequence"; }
+  };
+  source.append(sourceSelect);
+  card.append(source, el("p", "hint", "Installed workflow mode reads shot order, branches and saved video durations from ComfyUI. Director keeps plans and takes for each mode with its own shot IDs."));
+  if (project.unassigned_output_roots?.length) {
+    fact("Unassigned shared output folders", project.unassigned_output_roots.join(", "));
+    const recover = el("button", "btn btn-sm", "Recover an older take");
+    recover.onclick = async () => {
+      try {
+        const {files} = await api("/api/setup/unassigned-takes");
+        if (!files.length) { toast("No unassigned takes are left in the shared folders."); return; }
+        const dialog = el("dialog", "dlg");
+        const choices = el("select");
+        for (const file of files) {
+          const option = el("option", "", file);
+          option.value = file;
+          choices.append(option);
+        }
+        const assign = el("button", "btn btn-gen", "Assign to this project");
+        const close = el("button", "btn", "Cancel");
+        assign.onclick = async () => {
+          try {
+            await api("/api/setup/unassigned-takes", {file: choices.value});
+            dialog.close();
+            toast("Take recovered. It is available in this project's inbox.", "ok");
+            load(true);
+          } catch (error) { toast(error.message, "err"); }
+        };
+        close.onclick = () => dialog.close();
+        dialog.onclose = () => dialog.remove();
+        dialog.append(el("h3", "", `Recover a take for ${project.name}`), choices, assign, close);
+        document.body.append(dialog);
+        dialog.showModal();
+      } catch (error) { toast(error.message, "err"); }
+    };
+    card.append(el("p", "hint", "Multiple projects used these folders. Assign each take to its project. ComfyUI keeps the files."), recover);
+  }
   Object.entries(data.folders).forEach(([name, path]) => fact(name, path));
   card.append(facts);
   holder.append(card);
@@ -206,6 +263,29 @@ function paintSetup(data, holder) {
     };
     pick.append(select);
     row.append(pick);
+    if (report.role === "image" && report.output_options?.length > 1) {
+      const label = el("label", "sel flow-pick");
+      label.append(el("span", "", "Image save node"));
+      const outputs = el("select");
+      const empty = el("option", "", "Choose a node");
+      empty.value = "";
+      outputs.append(empty);
+      report.output_options.forEach(node => {
+        const option = el("option", "", `${node.label} (${node.id})`);
+        option.value = node.id;
+        outputs.append(option);
+      });
+      outputs.value = report.output || "";
+      outputs.onchange = async () => {
+        if (!outputs.value) return;
+        try {
+          setup.data = await api("/api/setup/workflow", {role: "image", output: outputs.value});
+          paintSetup(setup.data, holder);
+        } catch (error) { toast(error.message, "err"); }
+      };
+      label.append(outputs);
+      row.append(label);
+    }
 
     if (report.file) {
       const about = [`Using ${report.file}`];
@@ -244,9 +324,19 @@ function paintSetup(data, holder) {
   holder.append(helpers);
 
   const rerunLine = el("p", "hint");
-  const rerun = el("a", "", "Run the guided setup again");
-  rerun.href = "/setup-again";
-  rerunLine.append(rerun);
+  const bridge = el("button", "btn btn-sm", "Install or repair the ComfyUI bridge");
+  bridge.onclick = async () => {
+    try {
+      await api("/api/setup/bridge", {});
+      toast("Director bridge installed. Restart ComfyUI to connect it.", "ok");
+    } catch (error) { toast(error.message, "err"); }
+  };
+  const rerun = el("button", "btn btn-sm", "Run the guided setup again");
+  rerun.onclick = async () => {
+    try { await api("/api/onboarding/reopen", {}); location.assign("/"); }
+    catch (error) { toast(error.message, "err"); }
+  };
+  rerunLine.append(bridge, rerun);
   holder.append(rerunLine);
 }
 

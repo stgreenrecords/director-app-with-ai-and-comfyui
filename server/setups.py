@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
+from store import _atomic_write
 
-KEYS = ("base", "prompt", "duration", "images", "pictures", "count", "shown")
+KEYS = ("base", "prompt", "duration", "images", "pictures", "count", "shown", "bindings")
 
 
 class ShotSetups:
@@ -31,5 +32,5 @@ class ShotSetups:
         saved["saved"] = datetime.now().isoformat(timespec="seconds")
         path = self._file(shot_id, create=True)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(saved, indent=1, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(path, saved)
         return saved

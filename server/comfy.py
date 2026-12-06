@@ -68,11 +68,16 @@ class ComfyClient:
         r.raise_for_status()
         return r.json().get(prompt_id)
 
+    async def recent_history(self) -> dict:
+        r = await self.http.get("/history", params={"max_items": 100}, timeout=5)
+        r.raise_for_status()
+        return r.json()
+
     async def delete_from_queue(self, prompt_id: str):
-        await self.http.post("/queue", json={"delete": [prompt_id]})
+        (await self.http.post("/queue", json={"delete": [prompt_id]})).raise_for_status()
 
     async def interrupt(self, prompt_id: str):
-        await self.http.post("/interrupt", json={"prompt_id": prompt_id})
+        (await self.http.post("/interrupt", json={"prompt_id": prompt_id})).raise_for_status()
 
     async def download(self, filename: str, subfolder: str, type_: str, dest: Path):
         dest.parent.mkdir(parents=True, exist_ok=True)

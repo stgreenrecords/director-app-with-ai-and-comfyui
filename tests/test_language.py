@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP / "server"))
@@ -193,6 +194,40 @@ class Switching(unittest.TestCase):
         self.assertEqual(self.ws.story.load()["idea"], "A woman waits for a bus.")
         self.assertFalse((self.root / "data" / "language.json").exists())
         self.assertNotIn("language", self.projects.list()[0])
+
+    def test_edit_during_translation_is_preserved(self):
+        desk = self.desk(Assistant())
+
+        async def edit_while_translating():
+            await desk.switch("ru", "claude")
+            self.ws.story.save({"idea": "Changed idea", "script": "A newer script"})
+            while desk.job["state"] == "running":
+                await asyncio.sleep(0.01)
+
+        asyncio.run(edit_while_translating())
+        self.assertEqual(desk.job["state"], "failed")
+        story = self.ws.story.load()
+        self.assertEqual((story["idea"], story["script"], desk.saved["code"]), ("Changed idea", "A newer script", "en"))
+
+    def test_disk_failure_rolls_back_story_sequence_and_interface(self):
+        desk = self.desk(Assistant())
+        before = self.ws.story.file.read_bytes()
+        sequence = [shot["name"] for shot in self.ws.inbox.sequence()]
+        original_write = language._atomic_write
+
+        def fail_final_write(path, data):
+            if path == desk.file:
+                raise OSError("disk write failed")
+            original_write(path, data)
+
+        with patch.object(language, "_atomic_write", fail_final_write):
+            job = self.switch(desk, "ru")
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(self.ws.story.file.read_bytes(), before)
+        self.assertEqual([shot["name"] for shot in self.ws.inbox.sequence()], sequence)
+        self.assertEqual(desk.saved["code"], "en")
+        self.assertNotIn("language", self.projects.list()[0])
+        self.assertFalse((desk.file.parent / "language-transaction.json").exists())
 
     def test_a_text_with_damaged_placeholders_keeps_its_english(self):
         desk = self.desk(Assistant(break_placeholders=True))

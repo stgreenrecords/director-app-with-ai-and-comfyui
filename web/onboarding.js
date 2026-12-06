@@ -11,7 +11,8 @@ const STATE_TEXT = { pending: "waiting", running: "in progress", done: "done", f
 const NAME = { claude: "Claude Code", codex: "Codex" };
 
 async function api(path, body) {
-  const response = await fetch(path, body === undefined ? undefined : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const response = await fetch(path, body === undefined ? undefined : { method: "POST",
+    headers: { "Content-Type": "application/json", "X-Director-Request": "1" }, body: JSON.stringify(body) });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.detail || response.statusText);
   return data;

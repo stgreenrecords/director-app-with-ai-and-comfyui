@@ -8,14 +8,14 @@ const KIND_TEXT = { first_last: "first + last frame", first: "first frame only",
 const ROLE_TEXT = { first: "First frame", last: "Last frame", ref: "Reference" };
 const ACTIVE = ["awaiting_client", "client_submitting", "queued", "running", "cancelling"];
 
-function savedPrompts() { try { return JSON.parse(localStorage.getItem("takes.prompts") || "{}"); } catch { return {}; } }
+function savedPrompts() { try { return JSON.parse(localStorage.getItem(projectStorage("takes.prompts")) || "{}"); } catch { return {}; } }
 function rememberPrompt() {
   if (!gen.info) return;
   gen.prompts[gen.info.family] = $("#gen-prompt").value;
   const shot = $("#gen-shot").value || "unsorted";
   const all = savedPrompts();
   all[shot] = { ...(all[shot] || {}), ...gen.prompts };
-  localStorage.setItem("takes.prompts", JSON.stringify(all));
+  localStorage.setItem(projectStorage("takes.prompts"), JSON.stringify(all));
 }
 
 function fillShots(selected) {
@@ -26,21 +26,37 @@ function fillShots(selected) {
   sequenceShots().forEach(view => { const option = el("option", "", `${view.number} · ${view.label}`); option.value = view.key; select.append(option); });
   const fresh = el("option", "", "New shot…");
   fresh.value = "__new";
-  select.append(fresh);
+  if (!state.data?.workflow_backed) select.append(fresh);
   select.value = sequenceShots().some(view => view.key === selected) ? selected : "";
 }
 
 async function openGenerate(fromSha, shotId) {
+  const installed = state.data?.workflow_backed;
+  if (installed) {
+    shotId = shotId || findTake(fromSha)?.shot_id || currentView()?.key;
+    if (!sequenceShots().some(shot => shot.key === shotId)) {
+      toast("Choose an installed shot on the Sequence page first.", "err");
+      go("sequence");
+      return;
+    }
+    fromSha = null;
+  }
   gen.source = fromSha || null;
   gen.manual = Boolean(fromSha);
   gen.images = [];
   gen.prompts = {};
   gen.info = null;
-  let templates;
-  try { templates = (await api("/api/takes/templates")).templates; } catch (error) { toast(error.message, "err"); return; }
+  let templates, fixedSetup;
+  try {
+    if (installed) {
+      fixedSetup = await api(`/api/sequence/${shotId}/setup`);
+      templates = [fixedSetup.installed];
+    } else templates = (await api("/api/takes/templates")).templates;
+  } catch (error) { toast(error.message, "err"); return; }
   gen.bases = templates.map(t => ({ id: t.id, label: t.label, kind: t.kind, family: t.family, problem: t.problem,
     note: t.from ? `Workflow file: ${t.from}` : "" }));
   gen.recommended = null;
+  gen.bindings = {};
   gen.model = null;
   const take = fromSha && findTake(fromSha);
   if (take) gen.bases.unshift({ id: fromSha, label: `Same workflow as ${take.name}`, note: "The workflow stored in that take" });
@@ -60,6 +76,7 @@ async function openGenerate(fromSha, shotId) {
   }));
   const view = currentView();
   fillShots(take ? take.shot_id : shotId || (view?.kind === "shot" ? view.key : ""));
+  $("#gen-shot").disabled = Boolean(installed);
   $("#gen-title").textContent = take ? "More takes of this setup" : "New setup";
   $("#gen-count").value = localStorage.getItem("takes.count") || 8;
   $("#gen-duration").value = "";
@@ -68,7 +85,7 @@ async function openGenerate(fromSha, shotId) {
   $("#gen-instruction").value = "";
   if (!take && shotId) {
     try {
-      const setup = await api(`/api/sequence/${shotId}/setup`);
+      const setup = fixedSetup || await api(`/api/sequence/${shotId}/setup`);
       const item = (image, role) => ({ token: image.token, name: image.name, role, url: `/api/images/thumb?token=${encodeURIComponent(image.token)}` });
       const named = token => String(token).split(/[:/\\]/).pop();
       gen.recommended = setup.recommended;
@@ -79,12 +96,12 @@ async function openGenerate(fromSha, shotId) {
         gen.images = saved.pictures ? saved.pictures.map(token => item({ token, name: named(token) }, "ref"))
           : Object.entries(saved.images || {}).map(([role, token]) => item({ token, name: named(token) }, role));
         const chosen = gen.bases.find(base => base.id === saved.base);
-        if (!chosen.problem) { first = chosen; gen.manual = true; }
+        if (!chosen.problem) { first = chosen; gen.manual = true; gen.bindings = saved.bindings || {}; }
         if (saved.prompt) gen.prompts[chosen.family] = saved.prompt;
         if (saved.count) $("#gen-count").value = saved.count;
-        if (saved.duration) setTimeout(() => { $("#gen-duration").value = saved.duration; }, 0);
+        if (saved.duration && !installed) setTimeout(() => { $("#gen-duration").value = saved.duration; }, 0);
       } else {
-        gen.images = [...setup.images.references.map(image => item(image, "ref")),
+        gen.images = [...(installed ? [] : setup.images.references.map(image => item(image, "ref"))),
           ...(setup.images.first ? [item(setup.images.first, "first")] : []), ...(setup.images.last ? [item(setup.images.last, "last")] : [])].slice(0, 5);
         const advised = gen.bases.find(base => base.id === `wf:${setup.recommended?.role}`);
         if (advised && !advised.problem) first = advised;
@@ -94,16 +111,27 @@ async function openGenerate(fromSha, shotId) {
     } catch { /* no plan yet: start empty */ }
   }
   $("#gen").showModal();
-  await selectBase(first.id, true);
+  await selectBase(first.id, true, gen.bindings);
 }
 
-async function selectBase(id, first) {
+async function selectBase(id, first, bindings = {}) {
   if (gen.info && !first) gen.prompts[gen.info.family] = $("#gen-prompt").value;
+  const request = (gen.request || 0) + 1;
+  gen.request = request;
   let info;
-  try { info = await api(`/api/takes/${id}/base`); }
-  catch (error) { toast(error.message, "err"); if (!gen.info) $("#gen").close(); else $("#gen-base").value = gen.base; return; }
+  try { info = await api(`/api/takes/${id}/base?binding=${encodeURIComponent(JSON.stringify(bindings))}`); }
+  catch (error) {
+    if (request !== gen.request) return;
+    toast(error.message, "err");
+    if (Object.keys(bindings).length && first) return selectBase(id, first);
+    if (!gen.info) $("#gen").close();
+    else $("#gen-base").value = gen.base;
+    return;
+  }
+  if (request !== gen.request || !$("#gen").open) return;
   gen.base = id;
   gen.info = info;
+  gen.bindings = bindings;
   $("#gen-base").value = id;
   if (first && gen.source) {
     gen.images = info.slots.map(slot => ({
@@ -111,9 +139,17 @@ async function selectBase(id, first) {
       role: slot.slot === "first" ? "first" : slot.slot === "last" ? "last" : "ref" }));
     gen.prompts[info.family] = info.prompt || "";
   }
-  if (first || !$("#gen-duration").value) $("#gen-duration").value = info.duration ?? "";
-  $("#gen-duration").disabled = info.duration === null;
-  $("#gen-prompt").value = gen.prompts[info.family] ?? "";
+  if (info.duration_locked) {
+    for (const slot of info.slots) {
+      if (slot.file && !gen.images.some(image => image.role === slot.slot)) {
+        gen.images.push({token: `input:${slot.file}`, name: slot.file, url: slot.url,
+                         missing: !slot.exists, role: slot.slot});
+      }
+    }
+  }
+  if (first || !$("#gen-duration").value || bindings.duration) $("#gen-duration").value = info.duration ?? "";
+  $("#gen-duration").disabled = info.duration === null || Boolean(info.duration_locked);
+  $("#gen-prompt").value = gen.prompts[info.family] ?? (info.duration_locked ? info.prompt || "" : "");
   renderGenerate();
 }
 
@@ -148,6 +184,7 @@ function usage(index) {
 }
 
 function renderGenerate() {
+  paintBindings();
   const info = gen.info;
   const base = gen.bases.find(item => item.id === gen.base);
   $("#gen-from").textContent = [base?.note, `Workflow type: ${info.family || "unknown model"} · ${KIND_TEXT[info.kind]}`].filter(Boolean).join(" · ");
@@ -160,7 +197,7 @@ function renderGenerate() {
       const use = usage(index);
       const tile = el("div", "g-img" + (use.used ? "" : " unused") + (image.missing ? " missing" : ""));
       const picture = image.url ? el("img") : el("div", "hole", image.missing ? "not on disk" : "choose");
-      if (image.url) picture.src = image.url;
+      if (image.url) picture.src = projectPath(image.url);
       picture.title = "Click to replace";
       picture.onclick = () => openPicker(chosen => { Object.assign(image, chosen, { missing: false }); changedImages(); });
       tile.append(picture, el("div", "used", use.text), el("div", "nm", image.name));
@@ -205,6 +242,38 @@ function renderGenerate() {
   validateGenerate();
 }
 
+function paintBindings() {
+  const holder = $("#gen-bindings");
+  const options = Object.entries(gen.info.binding_options || {});
+  holder.hidden = !options.length;
+  holder.replaceChildren();
+  for (const [role, nodes] of options) {
+    const label = el("label", "fld");
+    label.append(el("span", "", `Workflow node for ${role}`));
+    const select = el("select");
+    if (nodes.length > 1) {
+      const empty = el("option", "", "Choose a node");
+      empty.value = "";
+      select.append(empty);
+    }
+    for (const node of nodes) {
+      const option = el("option", "", `${node.label} (${node.id})`);
+      option.value = node.id;
+      select.append(option);
+    }
+    select.value = gen.info.bindings[role] || "";
+    select.disabled = nodes.length === 1;
+    select.onchange = () => {
+      const bindings = role === "output" ? {} : {...gen.bindings};
+      if (select.value) bindings[role] = select.value;
+      else delete bindings[role];
+      selectBase(gen.base, false, bindings);
+    };
+    label.append(select);
+    holder.append(label);
+  }
+}
+
 function changedImages() {
   const hint = suggestion();
   const wanted = !gen.manual && hint.base;
@@ -215,6 +284,9 @@ function changedImages() {
 function validateGenerate() {
   const info = gen.info;
   const problems = [];
+  for (const [role, nodes] of Object.entries(info.binding_options || {})) {
+    if (nodes.length > 1 && !info.bindings[role]) problems.push(`Choose the workflow node for ${role}.`);
+  }
   const has = role => gen.images.some((image, index) => image.role === role && usage(index).used && !image.missing);
   if (info.paid?.length) problems.push(`This workflow uses a hosted, paid node (${info.paid.join(", ")}); batch generation is for local models only.`);
   if (!gen.source && !$("#gen-shot").value) problems.push("Choose the shot these takes are for.");
@@ -238,7 +310,7 @@ function generateBody() {
   const info = gen.info;
   const body = { base: gen.base, shot_id: $("#gen-shot").value || null, count: Number($("#gen-count").value),
     prompt: $("#gen-prompt").value, duration: $("#gen-duration").disabled ? null : $("#gen-duration").value || null,
-    provider: $("#assistant").value };
+    provider: $("#assistant").value, bindings: gen.bindings };
   if (info.kind === "pictures") body.pictures = gen.images.map(image => image.token);
   else if (info.kind !== "fixed") {
     body.images = {};
@@ -264,8 +336,9 @@ async function queueGenerate() {
   gen.busy = true;
   validateGenerate();
   try {
-    const result = await api("/api/takes/generate", body);
+    const result = await queueRequest("/api/takes/generate", body);
     toast(`${result.queued} take(s) queued for ${result.shot}. They appear here as they finish.`, "ok");
+    if (result.warning) toast(result.warning, "err");
     $("#gen").close();
     pollQueue();
   } catch (error) {
@@ -294,7 +367,7 @@ async function showSource(source) {
     const button = el("button", "p-img");
     const picture = el("img");
     picture.loading = "lazy";
-    picture.src = `/api/images/thumb?token=${encodeURIComponent(image.token)}`;
+    picture.src = projectPath(`/api/images/thumb?token=${encodeURIComponent(image.token)}`);
     button.append(picture, el("span", "", image.name), el("span", "", `${image.folder && image.folder !== "." ? image.folder + " · " : ""}${image.modified.replace("T", " ").slice(0, 16)}`));
     button.title = image.name;
     button.onclick = () => choose({ token: image.token, name: image.name, url: picture.src });
@@ -305,7 +378,9 @@ async function showSource(source) {
 function choose(image) { $("#picker").close(); const done = pickerDone; pickerDone = null; if (done) done(image); }
 async function uploadPicked(file) {
   try {
-    const response = await fetch(`/api/images/upload?filename=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+    const response = await fetch(projectPath(`/api/images/upload?filename=${encodeURIComponent(file.name)}`), {
+      method: "POST", headers: {"X-Director-Request": "1"}, body: file
+    });
     const body = await response.json();
     if (!response.ok) throw new Error(body.detail || response.statusText);
     choose({ token: body.token, name: body.name, url: `/api/images/thumb?token=${encodeURIComponent(body.token)}` });
@@ -329,7 +404,7 @@ async function pollQueue() {
   if ($("#queue").open) renderQueue();
 }
 function renderQueue() {
-  const text = { awaiting_client: "waiting for ComfyUI", client_submitting: "submitting", queued: "queued", running: "running",
+  const text = { awaiting_client: "waiting for ComfyUI", client_submitting: "submitting", submission_unknown: "submission unconfirmed", queued: "queued", running: "running",
     done: "done", error: "failed", cancelled: "cancelled", cancelling: "cancelling" };
   $("#queue-list").replaceChildren(...queueJobs.slice(0, 40).map(job => {
     const row = el("li");
@@ -367,10 +442,16 @@ $("#picker-close").onclick = () => $("#picker").close();
 $("#picker-file").onchange = event => { const file = event.target.files[0]; event.target.value = ""; if (file) uploadPicked(file); };
 $("#queue-pill").onclick = () => { $("#queue").showModal(); renderQueue(); };
 $("#queue-close").onclick = () => $("#queue").close();
-$("#queue-cancel").onclick = async () => {
-  try { const result = await api("/api/takes/queue/cancel", {}); toast(`${result.cancelled} job(s) cancelled`); pollQueue(); }
+async function cancelProjectQueue() {
+  try {
+    const result = await api("/api/takes/queue/cancel", {});
+    toast(`Cancellation requested for ${result.cancelled} job(s) in this project`);
+    for (const job of result.jobs) if (job.error) toast(job.error, "err");
+    await pollQueue();
+  }
   catch (error) { toast(error.message, "err"); }
-};
+}
+$("#queue-cancel").onclick = cancelProjectQueue;
 pollQueue();
 setInterval(pollQueue, 4000);
 
