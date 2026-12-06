@@ -130,6 +130,10 @@ Each file in `tests/` runs on its own, without ComfyUI or an assistant.
 | `defaults/` | The shot-planning question list |
 | `tests/` | Tests |
 
+## Licence
+
+Director is published under the MIT licence: see [LICENSE](LICENSE). The shipped workflows are built from ComfyUI's official templates by Comfy Org, also MIT: see [workflows/LICENSE-ComfyOrg-templates.txt](workflows/LICENSE-ComfyOrg-templates.txt).
+
 ## Status and limits
 
 - Tested on Windows 11 with ComfyUI Desktop 0.47, an NVIDIA card with 16 GB, and Claude Code. Codex uses the same interface but was tested less. macOS and Linux were not tested.
