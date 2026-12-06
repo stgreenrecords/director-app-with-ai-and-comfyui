@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from config import load_config
 from pipeline import MUSIC_WORKFLOW
 
 APP = Path(__file__).resolve().parent.parent
@@ -350,6 +351,9 @@ class Onboarding:
             previous = ""
             for _ in range(10):
                 facts = self.check(step)
+                if step == "comfyui_folders" and facts.get("ready"):
+                    self.set_step(step, "done", "Verified all four ComfyUI folders in Director's settings.")
+                    break
                 self.set_step(step, "running", self.state["steps"][step].get("detail") or f"Checking {step}")
                 prompt = "\n".join([
                     self.agent_request(), f"Current step: {step}.", f"Facts: {json.dumps(facts, default=str)}",
@@ -533,10 +537,15 @@ class Onboarding:
                  "comfy_output_dir": arg("--output-directory") or (str(Path(base) / "output") if base else None),
                  "workflows_dir": str(Path(arg("--user-directory") or (Path(base) / "user")) / "default" / "workflows")
                  if base else None}
-        cfg = self.ctx.cfg
-        return {"found_from_comfyui": found, "exists": {k: bool(v and Path(v).is_dir()) for k, v in found.items()},
-                "configured": {k: cfg.get(k) for k in found},
-                "matches": {k: bool(v) and Path(str(cfg.get(k))).resolve() == Path(v).resolve() for k, v in found.items()},
+        # Setup saves paths for the next launch while the running Director still uses its startup configuration.
+        config_path = Path(self.ctx.config_path)
+        cfg = load_config(config_path) if config_path.is_file() else self.ctx.cfg
+        configured = {key: cfg.get(key) for key in found}
+        exists = {key: bool(folder and Path(folder).is_dir()) for key, folder in found.items()}
+        matches = {key: bool(folder and configured[key]) and Path(configured[key]).resolve() == Path(folder).resolve()
+                   for key, folder in found.items()}
+        return {"found_from_comfyui": found, "exists": exists, "configured": configured, "matches": matches,
+                "ready": all(exists.values()) and all(matches.values()),
                 "comfyui_arguments": argv,
                 "guide": "Write each found folder into Director's settings with write_config (it takes effect when Director "
                          "restarts at the end of the setup). If a folder is missing, ComfyUI creates it when it first "

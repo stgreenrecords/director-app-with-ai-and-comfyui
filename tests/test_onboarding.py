@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP / "server"))
@@ -163,6 +164,38 @@ class SetupTests(unittest.TestCase):
             self.do("write_config", key="host", value="0.0.0.0")
         with self.assertRaises(ValueError):
             self.do("format_disk")
+
+    def test_guided_setup_recognizes_folders_saved_before_restart(self):
+        comfy = self.root / "detected-comfy"
+        folders = {"comfy_custom_nodes_dir": comfy / "custom_nodes", "comfy_input_dir": comfy / "input",
+                   "comfy_output_dir": comfy / "output", "workflows_dir": comfy / "user/default/workflows"}
+        for folder in folders.values():
+            folder.mkdir(parents=True)
+        self.setup._comfy = Mock(side_effect={
+            "/api/system_stats": {"system": {"argv": []}},
+            "/internal/folder_paths": {"custom_nodes": [str(folders["comfy_custom_nodes_dir"])]},
+        }.__getitem__)
+        for step in onboarding.STEP_IDS[:-1]:
+            self.setup.set_step(step, "done")
+        self.setup.set_step("comfyui_folders", "failed")
+        self.ctx.assistant.run = Mock(side_effect=[
+            {"data": {"decision": "action", "action": "write_config", "key": key, "value": str(folder)}}
+            for key, folder in folders.items()
+        ])
+
+        self.assertFalse(self.setup.check("comfyui_folders")["ready"])
+        self.assertEqual(asyncio.run(self.setup._guide("claude")), "Guided setup finished.")
+        self.assertEqual(self.ctx.assistant.run.call_count, len(folders))
+        self.assertTrue(self.setup.finished())
+        self.assertTrue(self.setup.state["restart_needed"])
+        facts = self.setup.check("comfyui_folders")
+        self.assertEqual(facts["configured"], {key: str(folder) for key, folder in folders.items()})
+        self.assertNotEqual(self.ctx.cfg["workflows_dir"], facts["configured"]["workflows_dir"])
+
+        folders["workflows_dir"].rmdir()
+        facts = self.setup.check("comfyui_folders")
+        self.assertTrue(facts["matches"]["workflows_dir"])
+        self.assertFalse(facts["ready"])
 
     def test_workflows_are_copied_once_and_a_changed_file_is_kept(self):
         target = Path(self.ctx.cfg["workflows_dir"])
