@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts Director and keeps it running. Director asks for a restart with exit code 3 (after the guided setup
+# Starts Director and keeps it running. Director asks for a restart with exit code 75 (after the guided setup
 # changed its settings, for example); then it is started again without opening a second browser tab.
 #
 #   ./start.sh                start and open the browser
@@ -17,7 +17,7 @@ extra=("$@")
 while true; do
   "$python" "$app/server/main.py" ${extra[@]+"${extra[@]}"}
   code=$?
-  [ "$code" -ne 3 ] && exit "$code"
+  [ "$code" -ne 75 ] && exit "$code"
   echo "Director is restarting with its new settings..."
   case " ${extra[*]-} " in *" --no-browser "*) ;; *) extra+=("--no-browser") ;; esac
   sleep 1

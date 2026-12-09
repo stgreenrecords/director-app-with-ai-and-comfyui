@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,6 +23,24 @@ sys.path.insert(0, str(APP / "server"))
 
 from director import Director
 from pipeline import MUSIC_WORKFLOW, Pipeline
+
+
+class StartupTests(unittest.TestCase):
+    def test_occupied_port_exits_once_before_initializing_project_state(self):
+        with tempfile.TemporaryDirectory() as folder, socket.create_server(("127.0.0.1", 0)) as busy:
+            path = Path(folder)
+            config = path / "config.json"
+            config.write_text(json.dumps({"host": "127.0.0.1", "port": busy.getsockname()[1],
+                                          "data_dir": str(path / "data"), "assets_dir": str(path / "assets")}),
+                              encoding="utf-8")
+            result = subprocess.run([sys.executable, str(APP / "server/main.py"), "--no-browser"],
+                                    env={**os.environ, "DIRECTOR_CONFIG": str(config)},
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("Director could not start on", result.stderr)
+            self.assertEqual(result.stderr.count("Director could not start on"), 1)
+            self.assertFalse((path / "data").exists())
+            self.assertFalse((path / "assets").exists())
 
 
 class DirectorRegressions(unittest.IsolatedAsyncioTestCase):

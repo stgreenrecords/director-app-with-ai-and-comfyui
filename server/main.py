@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sys
 import webbrowser
 from contextlib import asynccontextmanager
@@ -56,7 +57,21 @@ from workflows import ROLES, ROLE_LABELS, BlockedError, WorkflowLibrary  # noqa:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
+RESTART_EXIT_CODE = 75  # Must match the launchers. Uvicorn uses 3 for startup failures.
 CFG = load_config(os.environ.get("DIRECTOR_CONFIG"))
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+    host, port = CFG["host"], CFG["port"]
+    address = f"[{host}]" if ":" in host else host
+    url = f"http://{address}:{port}/"
+    try:
+        listener = socket.create_server((host, port), family=socket.AF_INET6 if ":" in host else socket.AF_INET)
+    except OSError as error:
+        print(f"Director could not start on {url} ({error}). If Director is already running, open {url}", file=sys.stderr)
+        raise SystemExit(1) from None
+
 language_module.recover_translation(Path(CFG["data_dir"]))
 ACCESS = LocalAccess(Path(CFG["data_dir"]))
 Path(CFG["assets_dir"]).mkdir(parents=True, exist_ok=True)
@@ -1863,11 +1878,11 @@ async def onboarding_finish():
 
 @app.post("/api/onboarding/restart")
 async def onboarding_restart():
-    """Restart Director so new settings take effect. The launcher starts it again (exit code 3)."""
+    """Ask the launcher to restart Director so new settings take effect."""
     import threading
     ONBOARD.state["restart_needed"] = False
     ONBOARD.save()
-    threading.Timer(0.8, lambda: os._exit(3)).start()
+    threading.Timer(0.8, lambda: os._exit(RESTART_EXIT_CODE)).start()
     return {"restarting": True}
 
 
@@ -1881,14 +1896,15 @@ app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--no-browser", action="store_true")
-    a = ap.parse_args()
-    url = f"http://{CFG['host']}:{CFG['port']}/"
-    if not a.no_browser:
+    if not args.no_browser:
         try:
             webbrowser.open(url)
         except Exception:
             pass
-    print(f"Director app: {url}  (ComfyUI: {CFG['comfy_url']}, workflows: {CFG['workflows_dir']})")
-    uvicorn.run(app, host=CFG["host"], port=CFG["port"], log_level="warning")
+    print(f"Director app: {url}  (ComfyUI: {CFG['comfy_url']}, workflows: {CFG['workflows_dir']})", flush=True)
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    with listener:
+        server.run(sockets=[listener])
+    if not server.started:
+        raise SystemExit(1)

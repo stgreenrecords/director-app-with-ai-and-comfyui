@@ -89,7 +89,7 @@ Written by the guided setup; `config.example.json` shows the keys. The ones that
 
 If you change the port after the setup, run the guided setup again (Setup page, "Run the guided setup again") so the bridge in ComfyUI points at the new address.
 
-In **Setup → Assistants**, choose **Configure** for Codex or Claude Code to change its model and reasoning effort. Director uses the saved values on the next assistant request in any project.
+In **Setup → Assistants**, choose **Configure** for Codex or Claude Code to select its model and reasoning effort. The model menu also accepts a custom model ID. Director uses the saved values on the next assistant request in any project.
 
 ## Inside ComfyUI
 

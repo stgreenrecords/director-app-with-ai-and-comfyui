@@ -139,16 +139,28 @@ function assistantSetupRow(provider, prefs) {
   const effort = el("dd", "", prefs.reasoning_effort || "CLI default");
   facts.append(el("dt", "", "Model"), model, el("dt", "", "Reasoning effort"), effort);
   edit.onclick = async () => {
+    const models = [{value: "", label: "CLI default"}, ...prefs.model_options];
+    if (prefs.model && !models.some(option => option.value === prefs.model)) {
+      models.push({value: prefs.model, label: prefs.model});
+    }
+    models.push({value: "__custom__", label: "Enter a model ID…"});
     const levels = [...new Set([...prefs.effort_options, prefs.reasoning_effort].filter(Boolean))];
     const answer = await ask({title: `Configure ${provider.label}`, okLabel: "Save settings",
-      text: "Leave the model blank to use the command-line default. Available reasoning levels depend on the model.",
+      text: "Available reasoning levels depend on the model.",
       fields: [
-        {id: "model", label: "Model", placeholder: "CLI default", value: prefs.model},
+        {id: "model", label: "Model", value: prefs.model, options: models},
         {id: "reasoning_effort", label: "Reasoning effort", value: prefs.reasoning_effort,
           options: [{value: "", label: "CLI default"}, ...levels.map(value => ({value, label: value}))]},
       ],
     });
     if (!answer) return;
+    if (answer.model === "__custom__") {
+      const custom = await ask({title: `Enter a model ID for ${provider.label}`, okLabel: "Save settings",
+        fields: [{id: "model", label: "Model ID", required: true, value: prefs.model}],
+      });
+      if (!custom) return;
+      answer.model = custom.model;
+    }
     edit.disabled = true;
     try {
       const saved = await api(`/api/setup/assistants/${provider.id}`, answer);

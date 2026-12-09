@@ -17,6 +17,14 @@ from pathlib import Path
 from config import edit_config
 
 PROVIDERS = {"codex": "Codex", "claude": "Claude Code"}
+MODEL_OPTIONS = {
+    "codex": {
+        "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.2-astra": "GPT-6.2 Astra",
+        "gpt-6.1-sol": "GPT-6.1 Sol", "gpt-6.1-terra": "GPT-6.1 Terra",
+        "gpt-6-astra": "GPT-6 Astra", "gpt-6-luna": "GPT-6 Luna",
+    },
+    "claude": {"sonnet": "Sonnet", "opus": "Opus", "haiku": "Haiku", "fable": "Fable"},
+}
 EFFORT_LEVELS = {
     "codex": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
     "claude": ("low", "medium", "high", "xhigh", "max"),
@@ -73,6 +81,7 @@ class Assistant:
         cfg = self.cfg.copy()
         return {"model": (cfg.get("assistant_models") or {}).get(provider) or "",
                 "reasoning_effort": cfg.get(f"{provider}_reasoning_effort") or "",
+                "model_options": [{"value": value, "label": label} for value, label in MODEL_OPTIONS[provider].items()],
                 "effort_options": EFFORT_LEVELS[provider]}
 
     def save_settings(self, path: Path, provider: str, model, effort) -> dict:

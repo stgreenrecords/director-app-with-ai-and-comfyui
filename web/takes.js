@@ -46,6 +46,7 @@ function ask({ title, text, fields = [], okLabel = "OK", danger = false }) {
       const label = el("label", "fld");
       label.append(el("span", "", field.label));
       const input = el(field.options ? "select" : field.multiline ? "textarea" : "input");
+      if (field.options) input.setAttribute("aria-label", field.label);
       if (field.multiline) input.rows = 3;
       for (const {value, label} of field.options || []) {
         const option = el("option", "", label);
