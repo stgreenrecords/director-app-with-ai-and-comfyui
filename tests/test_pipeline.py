@@ -20,6 +20,7 @@ import pipeline  # noqa: E402
 import prompting  # noqa: E402
 import takes  # noqa: E402
 from config import Config  # noqa: E402
+from converter import dangling_links, missing_required  # noqa: E402
 from projects import Projects  # noqa: E402
 from workflows import BlockedError  # noqa: E402
 
@@ -101,10 +102,39 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(one["35"]["inputs"]["images"], ["director_image_1", 0])
 
     def test_healthy_image_workflow_is_ready_and_marked_paid(self):
-        report = self.flows({"image.json": IMAGE_API}).check("image")
+        report = self.flows({"image.json": IMAGE_API}, {"image": "image.json"}).check("image")
         self.assertEqual((report["status"], report["file"], report["problems"]), ("ok", "image.json", []))
         self.assertEqual(report["paid"], ["GeminiImage2Node"])
         self.assertTrue(all(wire["ok"] for wire in report["wires"]))
+
+    def test_bundled_nano_banana_3_accepts_zero_one_or_ten_native_references(self):
+        info = {**INFO, "GeminiNanoBanana3": {"api_node": True, "input": {"required": {
+            "images": ["COMFY_AUTOGROW_V3", {}], "prompt": ["STRING", {}],
+            "resolution": ["COMFY_DYNAMICCOMBO_V3", {"options": [{"key": "2K", "inputs": {
+                "required": {"aspect_ratio": [["16:9", "1:1"], {}]},
+            }}]}],
+            "background": [["auto"], {}], "thinking_level": [["HIGH"], {}],
+            "seed": ["INT", {"control_after_generate": True}], "response_modalities": [["IMAGE"], {}],
+        }, "optional": {"system_prompt": ["STRING", {}]}}}}
+        flow = pipeline.Pipeline({"workflows_dir": str(self.dir)}, Comfy(info))
+        self.assertIn(pipeline.IMAGE_WORKFLOW, flow.files())
+        self.assertEqual(flow.check("image")["paid"], ["GeminiNanoBanana3"])
+        loaded = flow.require("image")
+        self.assertEqual(loaded["file"], pipeline.IMAGE_WORKFLOW)
+        for count in (0, 1, 10):
+            with self.subTest(count=count):
+                names = [f"ref_{i}.png" for i in range(count, 0, -1)]
+                request = pipeline.set_image_request(loaded["api"], loaded["generator"], "new prompt", names,
+                                                     12, "1:1", "project/image", loaded["save_node"])
+                inputs = request[loaded["generator"]]["inputs"]
+                self.assertEqual(list(key for key in inputs if key.startswith("images")),
+                                 [f"images.image_{i}" for i in range(1, count + 1)])
+                self.assertEqual(inputs["resolution.aspect_ratio"], "1:1")
+                self.assertEqual(inputs["resolution"], "2K")
+                self.assertEqual([request[inputs[f"images.image_{i}"][0]]["inputs"]["image"]
+                                  for i in range(1, count + 1)], names)
+                self.assertFalse(dangling_links(request))
+                self.assertFalse(missing_required(request, info))
 
     def test_missing_node_model_wire_and_save_are_reported_with_a_fix(self):
         broken = copy.deepcopy(IMAGE_API)
@@ -171,7 +201,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(compose.describe(inplace, pipeline.parse_api(inplace))["kind"], "first")
 
     def test_no_workflow_missing_file_and_comfy_offline(self):
-        self.assertEqual(self.flows({}).check("image")["status"], "error")
+        self.assertEqual(self.flows({}).check("video_ltx")["status"], "error")
         gone = self.flows({}, {"image": "deleted.json"}).check("image")
         self.assertIn("no longer in ComfyUI's workflows folder", gone["problems"][0]["text"])
         offline = self.flows({"image.json": IMAGE_API}, {"image": "image.json"}, info=None).check("image")
@@ -194,6 +224,20 @@ class ProjectTests(unittest.TestCase):
             "id": "first", "name": "First", "root": str(self.root / "first"), "blurb": 'the film "First"',
             "data_dir": str(self.root / "data"), "output_prefix": "First", "inbox_roots": None, "inbox_exclude": ["video/archive"],
             "approved_video_dir": str(self.root / "first/approved"), "aliases": {"Tom": ["tom"]}, "workflows": {}})
+
+    def test_only_the_previous_bundled_image_default_is_upgraded(self):
+        legacy = self.projects.current()
+        legacy.update(workflows={"image": pipeline.LEGACY_IMAGE_WORKFLOW, "video_ltx": "my-video.json"}, image_output="30")
+        custom = self.projects.add("Custom", str(self.root / "custom"))
+        custom.update(workflows={"image": "custom-image.json"}, image_output="12")
+        self.projects.file.data.pop("nano_banana_3_default")
+        self.projects.file.save()
+        reopened = Projects(self.projects.base, self.root / "data", {})
+        self.assertEqual(reopened.get(legacy["id"])["workflows"],
+                         {"image": pipeline.IMAGE_WORKFLOW, "video_ltx": "my-video.json"})
+        self.assertNotIn("image_output", reopened.get(legacy["id"]))
+        self.assertEqual(reopened.get(custom["id"])["workflows"], {"image": "custom-image.json"})
+        self.assertEqual(reopened.get(custom["id"])["image_output"], "12")
 
     def test_new_project_gets_its_own_folders_and_empty_library(self):
         project = self.projects.add("Night Ferry", str(self.root / "ferry"), "")

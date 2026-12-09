@@ -91,7 +91,7 @@ If you change the port after the setup, run the guided setup again (Setup page, 
 ## Inside ComfyUI
 
 - **Director bridge** (`custom_nodes/Director_Bridge`): a small extension. Director prepares each job and hands it to your open ComfyUI window, which queues it the normal way with the account you are signed in to. That is why Director needs no API key and stores no credentials. ComfyUI loads extensions at start, so restart ComfyUI once after the setup and keep its window open while you generate (it may be minimised).
-- **Account and credits:** the image workflow uses a paid API node (Nano Banana Pro). Sign in inside ComfyUI. Director cannot see your balance.
+- **Account and credits:** the default image workflow uses ComfyUI's paid `GeminiNanoBanana3` node. Use a ComfyUI build with that node and sign in inside ComfyUI. Director cannot see your balance.
 - **Workflows.** Seven files described in [workflows/README.md](workflows/README.md).
 - **Models:** open each video workflow in ComfyUI once and download what it lists as missing.
 

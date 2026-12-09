@@ -38,7 +38,7 @@ import prompting  # noqa: E402
 from assistant import PROVIDERS, Assistant, AssistantError  # noqa: E402
 from images import ImageShelf  # noqa: E402
 from assets import AssetStudio  # noqa: E402
-from pipeline import ROLES as JOBS, VIDEO_ROLES, Pipeline, recommend  # noqa: E402
+from pipeline import MAX_IMAGE_REFERENCES, ROLES as JOBS, VIDEO_ROLES, Pipeline, recommend  # noqa: E402
 from setups import ShotSetups  # noqa: E402
 from store import JsonFile, VIDEO_EXT  # noqa: E402
 from access import LocalAccess  # noqa: E402
@@ -965,16 +965,19 @@ def _gone(e):
 
 @app.get("/api/assets/library")
 async def assets_library():
-    return {"assets": STUDIO.catalog(), "work": STUDIO.library_work(), "client": DIRECTOR.bridge.status()}
+    return {"assets": STUDIO.catalog(), "work": STUDIO.library_work(), "client": DIRECTOR.bridge.status(),
+            "reference_limit": MAX_IMAGE_REFERENCES}
 
 
 @app.post("/api/assets/library/target")
 async def assets_library_target(body: dict = Body(...)):
     try:
         return STUDIO.library_target(str(body.get("kind")), str(body.get("asset") or ""), str(body.get("variant") or ""),
-                                     str(body.get("description") or ""))
+                                     str(body.get("description") or ""), body.get("refs"))
     except KeyError as e:
         _err(ValueError(str(e).strip("'\"")))
+    except BlockedError as e:
+        _err(e, 409)
 
 
 @app.post("/api/assets/library/generate")
@@ -985,7 +988,7 @@ async def assets_library_generate(body: dict = Body(...)):
         description = await _english(str(body.get("description") or ""), "an image generation model", body.get("provider"))
         return await STUDIO.generate_library(str(body.get("kind")), str(body.get("asset") or ""),
                                              str(body.get("variant") or ""), description,
-                                             int(body.get("count") or 4), prompt)
+                                             int(body.get("count") or 4), prompt, body.get("refs"))
     except KeyError as e:
         _err(ValueError(str(e).strip("'\"")))
     except (BlockedError, ComfyError, ValueError) as e:
@@ -1014,6 +1017,7 @@ async def assets_write(body: dict = Body(...)):
             need = next((n for n in STUDIO.needs(body["shot_id"])["needs"] if n["id"] == body.get("need")), None)
             if need is None:
                 raise KeyError("This shot no longer needs that asset")
+            refs = STUDIO.reference_tokens(body.get("refs"), need["refs"])
             folder = PLANS.folder(body["shot_id"])
             plan_text = (folder / "plan.md").read_text(encoding="utf-8") if (folder / "plan.md").is_file() else ""
             if need["kind"] == "frame":   # a first or last frame is one side of a join: write it with the neighbours in view
@@ -1022,13 +1026,15 @@ async def assets_write(body: dict = Body(...)):
                     plan_text += "\n\n" + stitch + "\n\n" + "\n\n".join(f"### {e['file']}\n{e['text']}" for e in stitch_skill)
         else:
             need = STUDIO.library_target(str(body.get("kind")), str(body.get("asset") or ""),
-                                         str(body.get("variant") or ""), str(body.get("description") or ""))
+                                         str(body.get("variant") or ""), str(body.get("description") or ""),
+                                         body.get("refs"))
+            refs = need["refs"]
             plan_text = ""
+        files, captions = await asyncio.to_thread(STUDIO.write_material, refs)
     except KeyError as e:
         _gone(e)
-    except FileNotFoundError as e:
+    except (BlockedError, FileNotFoundError) as e:
         _err(e, 409)
-    files, captions = await asyncio.to_thread(STUDIO.write_material, need["refs"])
     request = STUDIO.write_request(need["title"], need["kind"], need["why"], str(body.get("current") or need["prompt"]),
                                    captions, plan_text, str(body.get("instruction") or ""))
     try:
@@ -1043,7 +1049,7 @@ async def assets_write(body: dict = Body(...)):
 @app.get("/api/sequence/{shot_id}/assets")
 async def shot_assets(shot_id: str):
     try:
-        return {**STUDIO.needs(shot_id), "client": DIRECTOR.bridge.status()}
+        return {**STUDIO.needs(shot_id), "client": DIRECTOR.bridge.status(), "reference_limit": MAX_IMAGE_REFERENCES}
     except KeyError as e:
         _gone(e)
 
@@ -1053,7 +1059,8 @@ async def shot_assets_generate(shot_id: str, body: dict = Body(...)):
     """The user's click on Generate: queue Nano Banana images through their signed-in ComfyUI window."""
     try:
         prompt = await _english(body.get("prompt"), "an image generation model", body.get("provider"))
-        queued = await STUDIO.generate(shot_id, str(body.get("need")), int(body.get("count") or 4), prompt)
+        queued = await STUDIO.generate(shot_id, str(body.get("need")), int(body.get("count") or 4), prompt,
+                                       body.get("refs"))
         return {"queued": queued, **STUDIO.needs(shot_id)}
     except KeyError as e:
         _gone(e)

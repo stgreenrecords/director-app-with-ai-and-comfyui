@@ -299,6 +299,11 @@ body.dragging .drop-new { color: var(--text); border-color: var(--approve); }
 .asset-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
 .asset-refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .asset-refs img { width: 64px; height: 40px; object-fit: cover; border-radius: 4px; cursor: zoom-in; background: #0a0b0c; }
+.image-references { display: grid; gap: 6px; }
+.asset-reference { display: grid; gap: 3px; }
+.reference-preview { display: grid; justify-items: center; gap: 3px; border: 0; background: none; color: inherit; cursor: zoom-in; }
+.reference-buttons { display: flex; justify-content: center; gap: 2px; }
+.reference-buttons .btn { padding-inline: 5px; }
 .asset-prompt { width: 100%; margin-top: 8px; background: var(--bg); border: 1px solid var(--line2); border-radius: 6px; padding: 8px 10px; font-size: 13px; line-height: 1.45; resize: vertical; }
 .asset-more summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
 .warn-box { border-color: #5a4a2a; background: #2a2416; }

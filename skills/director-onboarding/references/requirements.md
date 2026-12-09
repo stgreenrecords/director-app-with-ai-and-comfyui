@@ -45,7 +45,7 @@ For each step: what must be true, how to check it, how to fix it, and when to as
 
 ## workflows: workflows for images and video (optional, strongly advised)
 
-- **Needs:** Director's six workflows in ComfyUI's workflows folder, each passing Director's check: images (Nano Banana Pro, paid API), LTX first + last frame, LTX first frame, MiniMax reference pictures, MiniMax first + last frame, MiniMax first frame.
+- **Needs:** Director's seven workflows in ComfyUI's workflows folder, each passing Director's check: images (Nano Banana 3, paid API), LTX first + last frame, LTX first frame, LTX music video, MiniMax reference pictures, MiniMax first + last frame, MiniMax first frame.
 - **Fix:** `do install_workflows` copies the files that are missing (a file the person changed is kept) and makes them the project's defaults. Then `check workflows` and read `jobs`: each has `status` (`ok`, `warning`, `error`), `problems` and `models`.
 - **Report:** all `ok`: `done`. Otherwise `later`, naming exactly which workflow lacks which node or model file and how to get it: open the workflow in ComfyUI (Workflows panel, the files start with "Director - "); ComfyUI lists missing models with download buttons and missing nodes can be installed from its Manager. The LTX and MiniMax models are large (tens of GB); do not treat their absence as a failure, and say that video generation with that model works once they are downloaded. Do not ask a question unless the person must choose something.
 

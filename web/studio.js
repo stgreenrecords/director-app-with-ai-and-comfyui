@@ -8,7 +8,8 @@ function healthProblems(health) {
   if (!health) return 0;
   return (health.comfy.state !== "ready" ? 1 : 0) + health.workflows.filter(flow => flow.status === "error").length;
 }
-const studio = { board: null, assets: null, assetsPrint: "", timer: null, openPrompt: new Set(), busyNeed: "" };
+const studio = { board: null, assets: null, assetsPrint: "", timer: null, openPrompt: new Set(), busyNeed: "",
+  referenceDrafts: new Map() };
 state.view = localStorage.getItem("studio.view") || "sequence";
 state.step = localStorage.getItem("studio.step") || "plan";
 const STEPS = [["plan", "Plan"], ["assets", "Assets"], ["takes", "Takes"], ["final", "Final"]];
@@ -93,8 +94,9 @@ function render() {
   const main = $("#main");
   const planMounted = state.view === "shot" && state.step === "plan" && $("#plan").parentElement === main && plan.shot === state.shot;
   if (planMounted) { paintWorkspaceHead(currentView()); return; }
-  const editing = state.view === "shot" && state.step === "assets" && main.querySelector("textarea:focus");
+  const editing = state.view === "shot" && state.step === "assets" && (main.querySelector("textarea:focus") || $("#picker").open);
   if (editing) return;
+  if (state.view === "library" && studio.libraryForm && main.querySelector(".lib-form")) return;
   if (state.view === "setup" && main.querySelector(".setup select:focus")) return;
   if (state.view === "story" && main.querySelector(".story")) return;  // the Story page redraws itself; never under the cursor
   parkPlan();
@@ -305,7 +307,7 @@ async function refreshAssets(shotKey, holder) {
   let data;
   try { data = await api(`/api/sequence/${shotKey}/assets`); } catch (error) { holder.replaceChildren(el("p", "hint", error.message)); return; }
   const print = JSON.stringify(data);
-  if (print !== studio.assetsPrint && !holder.querySelector("textarea:focus")) {
+  if (print !== studio.assetsPrint && !holder.querySelector("textarea:focus") && !$("#picker").open) {
     studio.assetsPrint = print;
     studio.assets = data;
     paintAssets(data, holder);
@@ -344,10 +346,67 @@ function paintAssets(data, holder) {
 function thumbUrl(token, width) { return projectPath(`/api/images/thumb?token=${encodeURIComponent(token)}${width ? "&width=" + width : ""}`); }
 function fileUrl(token) { return projectPath(`/api/images/file?token=${encodeURIComponent(token)}`); }
 
+function imageReferences(limit, suggested, override = null, save = () => {}) {
+  const element = el("div", "image-references");
+  const value = () => override ?? suggested;
+  function change(refs) { override = refs; save(refs); paint(); }
+  function paint() {
+    const refs = value();
+    const header = el("div", "asset-controls");
+    const count = el("span", "hint", `Reference images (${refs.length}/${limit})`);
+    const add = el("button", "btn btn-sm btn-ghost", "Add reference image…");
+    add.disabled = refs.length >= limit;
+    add.onclick = () => openPicker(chosen => {
+      const current = value();
+      if (current.includes(chosen.token)) { toast("That image is already a reference.", "err"); return; }
+      if (current.length < limit) change([...current, chosen.token]);
+    });
+    header.append(count, add);
+    if (override !== null) {
+      const reset = el("button", "btn btn-sm btn-ghost", "Use suggested references");
+      reset.onclick = () => change(null);
+      header.append(reset);
+    }
+    const strip = el("div", "asset-refs");
+    refs.forEach((token, index) => {
+      const name = token.split("/").at(-1).split(":").at(-1);
+      const tile = el("div", "asset-reference");
+      const preview = el("button", "reference-preview");
+      preview.title = `Preview reference image ${index + 1} (${name})`;
+      const image = el("img");
+      image.loading = "lazy";
+      image.src = thumbUrl(token);
+      image.alt = name;
+      preview.append(image, el("span", "", `Image ${index + 1}`));
+      preview.onclick = () => zoom(fileUrl(token));
+      const buttons = el("div", "reference-buttons");
+      function move(delta, label, title) {
+        const button = el("button", "btn btn-sm btn-ghost", label);
+        button.title = title;
+        button.setAttribute("aria-label", title);
+        button.disabled = index + delta < 0 || index + delta >= refs.length;
+        button.onclick = () => { const next = [...refs]; next.splice(index + delta, 0, next.splice(index, 1)[0]); change(next); };
+        return button;
+      }
+      const remove = el("button", "btn btn-sm btn-ghost", "×");
+      remove.title = `Remove reference image ${index + 1}`;
+      remove.setAttribute("aria-label", remove.title);
+      remove.onclick = () => change(refs.filter((_, position) => position !== index));
+      buttons.append(move(-1, "←", `Move reference image ${index + 1} earlier`),
+        move(1, "→", `Move reference image ${index + 1} later`), remove);
+      tile.append(preview, buttons);
+      strip.append(tile);
+    });
+    element.replaceChildren(header, strip);
+  }
+  paint();
+  return { element, value, suggest: refs => { suggested = refs; paint(); } };
+}
+
 function assetCard(data, need) {
   const shotKey = data.shot_id;
   const call = async (path, body) => {
-    try { const fresh = await api(`/api/sequence/${shotKey}/assets/${path}`, { need: need.id, ...body }); studio.assetsPrint = ""; studio.assets = fresh; paintAssets({ ...fresh, client: data.client }, $("#assets-view")); refreshAssets(shotKey, $("#assets-view")); return fresh; }
+    try { const fresh = await api(`/api/sequence/${shotKey}/assets/${path}`, { need: need.id, ...body }); studio.assetsPrint = ""; studio.assets = fresh; paintAssets({ ...data, ...fresh }, $("#assets-view")); refreshAssets(shotKey, $("#assets-view")); return fresh; }
     catch (error) { toast(error.message, "err"); }
   };
   const card = el("div", `asset-card ${need.status}`);
@@ -399,14 +458,19 @@ function assetCard(data, need) {
   const edit = el("button", "btn btn-sm btn-ghost", need.prompt_edited ? "Edit prompt (changed)" : "Edit prompt");
   edit.onclick = () => { studio.openPrompt.has(need.id) ? studio.openPrompt.delete(need.id) : studio.openPrompt.add(need.id); editor.hidden = !studio.openPrompt.has(need.id); if (!editor.hidden) editor.focus(); };
   const generate = el("button", "btn btn-sm btn-gen", need.candidates.length || need.token ? "Generate more" : "Generate");
+  const referenceKey = JSON.stringify([shotKey, need.id]);
+  const refs = imageReferences(data.reference_limit, need.refs, studio.referenceDrafts.get(referenceKey), selection => {
+    if (selection === null) studio.referenceDrafts.delete(referenceKey);
+    else studio.referenceDrafts.set(referenceKey, selection);
+  });
   const waiting = need.waits.length > 0 && need.status !== "ready";
   generate.disabled = waiting || !data.client.connected || studio.busyNeed === need.id;
-  generate.title = waiting ? "Get the assets it waits for ready first" : "Nano Banana Pro through your ComfyUI window; uses ComfyUI credits";
+  generate.title = waiting ? "Get the assets it waits for ready first" : "Generate through your ComfyUI window using ComfyUI credits.";
   generate.onclick = async () => {
     studio.busyNeed = need.id;
     generate.disabled = true;
     try {
-      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, { need: need.id, count: Number(count.value), prompt: editor.value });
+      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, { need: need.id, count: Number(count.value), prompt: editor.value, refs: refs.value() });
       toast(`${fresh.queued} image(s) queued`, "ok");
       studio.assetsPrint = "";
       pollQueue();
@@ -426,7 +490,8 @@ function assetCard(data, need) {
     write.disabled = true;
     write.textContent = `Asking ${providerLabel()}…`;
     try {
-      const result = await api("/api/assets/write", { provider: $("#assistant").value, shot_id: shotKey, need: need.id, current: editor.value });
+      const result = await api("/api/assets/write", { provider: $("#assistant").value, shot_id: shotKey, need: need.id,
+        current: editor.value, refs: refs.value() });
       editor.value = result.prompt;
       editor.hidden = false;
       studio.openPrompt.add(need.id);
@@ -459,16 +524,11 @@ function assetCard(data, need) {
     use.onchange = () => { if (use.value) call("use", { variant: use.value }); };
     controls.append(use);
   }
-  const refs = el("div", "asset-refs");
-  if (need.refs.length) {
-    refs.append(el("span", "hint", "Built from:"));
-    need.refs.forEach(token => { const image = el("img"); image.src = thumbUrl(token); image.onclick = () => zoom(fileUrl(token)); refs.append(image); });
-  } else refs.append(el("span", "hint", "Built from the prompt only (no reference image in the library yet)."));
   if (need.status === "ready" && !need.candidates.length && !running.length) {
     const more = el("details", "asset-more");
-    more.append(el("summary", "", "Change or make another version"), refs, controls, editor, notes);
+    more.append(el("summary", "", "Change or make another version"), refs.element, controls, editor, notes);
     body.append(more);
-  } else body.append(refs, controls, editor, notes);
+  } else body.append(refs.element, controls, editor, notes);
   card.append(body);
   return card;
 }
@@ -487,7 +547,14 @@ async function refreshLibrary(holder) {
   let data;
   try { data = await api("/api/assets/library"); } catch (error) { holder.replaceChildren(el("p", "hint", error.message)); return; }
   const print = JSON.stringify(data);
-  if (print !== studio.libraryPrint && !holder.querySelector("textarea:focus, input:focus")) { studio.libraryPrint = print; paintLibrary(data, holder); }
+  const form = studio.libraryForm && holder.querySelector(".lib-form");
+  if (form) {
+    form.querySelector(".btn-gen").disabled = !!form.dataset.generating || !data.client.connected;
+    form.querySelector(".blocked").hidden = data.client.connected;
+  } else if (print !== studio.libraryPrint) {
+    studio.libraryPrint = print;
+    paintLibrary(data, holder);
+  }
   const running = Object.values(data.work).some(work => work.running);
   studio.timer = setTimeout(() => refreshLibrary(holder), running ? 3000 : 15000);
 }
@@ -509,7 +576,16 @@ function variantForm(data, holder, preset) {
   const notes = el("ul", "hint asset-notes");
   notes.hidden = true;
   if (preset) { kind.value = preset.kind; asset.value = preset.name; kind.disabled = true; asset.disabled = true; }
-  const fields = () => ({ kind: kind.value, asset: asset.value.trim(), variant: variant.value.trim(), description: description.value.trim() });
+  const suggestions = () => {
+    const name = asset.value.trim().replace(/\s+/g, " ").toLowerCase();
+    const existing = preset || data.assets.find(item => item.kind === kind.value &&
+      [item.name, item.key].some(candidate => candidate.toLowerCase() === name));
+    return [...new Set((existing?.variants || []).map(item => item.token).filter(Boolean))].slice(0, 3);
+  };
+  const refs = imageReferences(data.reference_limit, suggestions());
+  asset.oninput = kind.onchange = () => refs.suggest(suggestions());
+  const fields = () => ({ kind: kind.value, asset: asset.value.trim(), variant: variant.value.trim(),
+    description: description.value.trim(), refs: refs.value() });
   const count = el("select", "move-select");
   [1, 2, 4, 8].forEach(n => { const option = el("option", "", `${n} variant${n > 1 ? "s" : ""}`); option.value = n; count.append(option); });
   count.value = localStorage.getItem("studio.variants") || 4;
@@ -535,10 +611,11 @@ function variantForm(data, holder, preset) {
   };
   const generate = el("button", "btn btn-sm btn-gen", "Generate");
   generate.disabled = !data.client.connected;
-  generate.title = "Nano Banana Pro through your ComfyUI window; uses ComfyUI credits";
+  generate.title = "Generate through your ComfyUI window using ComfyUI credits.";
   generate.onclick = async () => {
     const f = check();
     if (!f) return;
+    form.dataset.generating = "1";
     generate.disabled = true;
     try {
       const result = await api("/api/assets/library/generate", { ...f, count: Number(count.value), prompt: promptBox.hidden ? null : promptBox.value });
@@ -548,6 +625,7 @@ function variantForm(data, holder, preset) {
       pollQueue();
       refreshLibrary(holder);
     } catch (error) { toast(error.message, "err"); generate.disabled = false; }
+    finally { delete form.dataset.generating; }
   };
   const cancel = el("button", "btn btn-sm btn-ghost", "Cancel");
   cancel.onclick = () => { studio.libraryForm = null; studio.libraryPrint = ""; refreshLibrary(holder); };
@@ -555,8 +633,10 @@ function variantForm(data, holder, preset) {
   row.append(count, generate, show, write, cancel);
   const grid = el("div", "lib-form-grid");
   grid.append(kind, asset, variant);
-  form.append(el("strong", "", preset ? `New variant of ${preset.name}` : "New asset"), grid, description, row, promptBox, notes);
-  if (!data.client.connected) form.append(el("div", "blocked", "ComfyUI is not connected. Open it and sign in to generate."));
+  const disconnected = el("div", "blocked", "ComfyUI is not connected. Open it and sign in to generate.");
+  disconnected.hidden = data.client.connected;
+  form.append(el("strong", "", preset ? `New variant of ${preset.name}` : "New asset"), grid, description,
+    refs.element, row, promptBox, notes, disconnected);
   return form;
 }
 
@@ -622,7 +702,7 @@ function paintLibrary(data, holder) {
         });
         right.append(grid);
       }
-      if (studio.libraryForm === asset.id) right.append(variantForm(data, holder, { kind, name: asset.name }));
+      if (studio.libraryForm === asset.id) right.append(variantForm(data, holder, asset));
       card.append(text, right);
       section.append(card);
     });

@@ -28,7 +28,7 @@ from pathlib import Path
 
 import httpx
 from config import load_config
-from pipeline import MUSIC_WORKFLOW
+from pipeline import IMAGE_WORKFLOW, MUSIC_WORKFLOW
 
 APP = Path(__file__).resolve().parent.parent
 STATES = ("pending", "running", "done", "failed", "needs_user", "skipped", "later")
@@ -74,7 +74,7 @@ REQUIRED_PACKAGES = {"fastapi": "fastapi", "uvicorn": "uvicorn", "httpx": "httpx
                      "PIL": "pillow", "numpy": "numpy", "cv2": "opencv-python-headless", "av": "av"}
 # The workflows shipped with Director, one per job. They are copied into ComfyUI's workflows folder by the setup.
 PACKAGED_WORKFLOWS = {
-    "image": "Director - Images - Nano Banana Pro.json",
+    "image": IMAGE_WORKFLOW,
     "video_ltx": "Director - LTX - First and Last Frame.json",
     "video_ltx_first": "Director - LTX - First Frame.json",
     "video_ltx_audio": MUSIC_WORKFLOW,

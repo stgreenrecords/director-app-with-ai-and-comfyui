@@ -11,6 +11,7 @@ import os
 import re
 from pathlib import Path
 
+from pipeline import IMAGE_WORKFLOW, LEGACY_IMAGE_WORKFLOW
 from store import JsonFile
 
 LIBRARY_SKELETON = {"version": 2, "about": "Index of this project's shared asset library, managed by Director.",
@@ -39,8 +40,20 @@ class Projects:
         if not self.file.data.get("projects"):
             self.file.data = {"current": first["id"], "projects": [first]}
             self.file.save()
+        self._upgrade_default_image_workflow()
         self._isolate_legacy_outputs()
         self._mark_shared_folders()
+
+    def _upgrade_default_image_workflow(self):
+        if self.file.data.get("nano_banana_3_default"):
+            return
+        for project in self.list():
+            workflows = project.get("workflows") or {}
+            if workflows.get("image") == LEGACY_IMAGE_WORKFLOW:
+                workflows["image"] = IMAGE_WORKFLOW
+                project.pop("image_output", None)
+        self.file.data["nano_banana_3_default"] = True
+        self.file.save()
 
     def _mark_shared_folders(self):
         primary = {}

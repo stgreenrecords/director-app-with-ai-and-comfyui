@@ -2,12 +2,14 @@
 
     .venv/Scripts/python.exe tests/test_assets.py
 """
+import asyncio
 import json
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 from PIL import Image
 
@@ -19,6 +21,7 @@ import images  # noqa: E402
 import plans  # noqa: E402
 import takes  # noqa: E402
 from store import JsonFile  # noqa: E402
+from workflows import BlockedError  # noqa: E402
 
 BANK = APP / "defaults" / "questions.json"
 
@@ -85,19 +88,39 @@ class AssetTests(unittest.TestCase):
         self.assertIn("Tom · back view", first["waits"])
         self.assertEqual((data["ready"], data["total"], data["open"]), (1, 6, 5))
 
-    def test_request_for_nano_banana_wires_reference_images(self):
-        none = self.studio.build_prompt("a phone", [], 7, "1:1", "Director/assets/x/y")
-        self.assertEqual(none["gen"]["class_type"], "GeminiImage2Node")
-        self.assertNotIn("images", none["gen"]["inputs"])
-        self.assertEqual((none["gen"]["inputs"]["seed"], none["gen"]["inputs"]["aspect_ratio"]), (7, "1:1"))
-        self.assertEqual(none["save"]["inputs"], {"images": ["gen", 0], "filename_prefix": "Director/assets/x/y"})
-        one = self.studio.build_prompt("p", ["a.png"], 1, "16:9", "x")
-        self.assertEqual(one["gen"]["inputs"]["images"], ["ref0", 0])
-        three = self.studio.build_prompt("p", ["a.png", "b.png", "c.png"], 1, "16:9", "x")
-        self.assertEqual(three["gen"]["inputs"]["images"], ["batch", 0])
-        self.assertEqual(three["batch"]["inputs"], {"images.image0": ["ref0", 0], "images.image1": ["ref1", 0],
-                                                   "images.image2": ["ref2", 0]})
-        self.assertEqual(three["ref2"]["inputs"]["image"], "c.png")
+    def test_shot_and_library_jobs_stage_the_selected_references_in_order(self):
+        names = [f"ref_{index}.png" for index in reversed(range(10))]
+        for name in names:
+            picture(self.root / "in" / name, (90, 120, 90))
+        refs = [f"input:{name}" for name in names]
+        self.studio.pipeline = Mock()
+        self.studio.pipeline.require.return_value = {
+            "generator": "7", "save_node": "4", "workflow": {}, "api": {
+                "7": {"class_type": "GeminiNanoBanana3", "inputs": {"prompt": "", "seed": 1}},
+                "4": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": "old"}},
+            },
+        }
+        self.studio.director.bridge = Mock(selected="native-window")
+        self.studio.director.stage_jobs = AsyncMock()
+        argc = (self.shot, "character:Tom:back", 1)
+        with self.assertRaisesRegex(BlockedError, "up to 10"):
+            asyncio.run(self.studio.generate(*argc, refs=refs + ["input:extra.png"]))
+        with self.assertRaisesRegex(BlockedError, "missing"):
+            asyncio.run(self.studio.generate_library("character", "Tom", "new", "", 1, refs=["input:missing.png"]))
+        self.studio.director.bridge.prepare.assert_not_called()
+
+        asyncio.run(self.studio.generate(*argc, refs=refs))
+        asyncio.run(self.studio.generate_library("character", "Tom", "new", "", 1, refs=refs))
+        for prepared in self.studio.director.bridge.prepare.call_args_list:
+            job, api, _ = prepared.args
+            self.assertEqual((job["refs"], job["client_id"], job["model"]), (refs, "native-window", "Nano Banana 3"))
+            self.assertEqual([api[api["7"]["inputs"][f"images.image_{i}"][0]]["inputs"]["image"]
+                              for i in range(1, 11)], names)
+        self.assertEqual(self.studio.director.stage_jobs.await_count, 2)
+        thumbnails, captions = self.studio.write_material(refs)
+        self.assertEqual(captions, names)
+        self.assertEqual(len(thumbnails), 10)
+        self.assertEqual(self.studio.library_target("character", "Tom", "new", refs=[])["refs"], [])
 
     def test_finished_job_becomes_candidates_and_approval_files_it_in_the_library(self):
         picture(self.root / "out/Director/assets/a_00001_.png", (10, 200, 10))

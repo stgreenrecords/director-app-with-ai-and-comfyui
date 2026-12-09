@@ -17,11 +17,10 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from pipeline import MAX_IMAGE_REFERENCES, NANO_BANANA_3, set_image_request
 from store import _atomic_write
+from workflows import BlockedError
 
-SYSTEM_PROMPT = ("You are an expert image-generation engine. You must ALWAYS produce an image. Interpret the request as "
-                 "literal visual directions for one photorealistic film still. Keep every referenced person, place and "
-                 "object exactly as shown in the supplied images.")
 ASPECT = {"character": "1:1", "prop": "1:1", "location": "16:9", "frame": "16:9"}
 VIEW_WORDS = {"back": ("behind", "back to", "from the back"), "profile": ("profile", "orbit", "side view", "lateral")}
 
@@ -145,7 +144,7 @@ class AssetStudio:
                 "library_status": entry.get("status") if entry else None,
                 "candidates": [{**c, "token": self._candidate_token(c)} for c in candidates],
                 "prompt": mine.get("prompt") or prompt, "default_prompt": prompt, "prompt_edited": bool(mine.get("prompt")),
-                "refs": [r for r in refs if r], "aspect": ASPECT[kind],
+                "refs": list(dict.fromkeys(r for r in refs if r))[:MAX_IMAGE_REFERENCES], "aspect": ASPECT[kind],
                 "options": [{"id": f"{kind}:{asset}:{key}", "label": key, "status": item.get("status")}
                             for key, item in self.variants(library, kind, asset).items()
                             if self._token(item.get("path"))] if kind != "frame" else []})
@@ -197,18 +196,18 @@ class AssetStudio:
                     people_refs.append(item["token"])
         base_refs = ([location_need["token"]] if location_need and location_need["token"] else []) + people_refs
         who = ", ".join(people) or "no people"
-        scene = (f"Photorealistic still from {self.look}. Place: image 1 is the location; keep its geography, "
-                 f"materials and light. People: {who}, exactly as in their reference images. {wardrobe} "
+        scene = (f"Photorealistic still from {self.look}. Place: {a('location')}; preserve geography, materials and light "
+                 f"from any supplied location references. People: {who}; match their supplied identity references. {wardrobe} "
                  f"Camera: {a('size') or 'medium'} shot, {a('angle') or 'eye level'}. {look}. No text, no captions.")
         optional = plan.get("model") == "MiniMax"
         reason = "Reference-picture models do not need it, but it helps continuity." if optional else \
             "LTX runs from this frame."
         need("frame", slug, "first", "First frame", reason,
              f"{scene} This is the FIRST frame of the shot, the starting state before anything happens: "
-             f"{a('positions')} {a('facing')} The shot: {a('summary')}", base_refs[:5], optional, waits)
+             f"{a('positions')} {a('facing')} The shot: {a('summary')}", base_refs, optional, waits)
         need("frame", slug, "last", "Last frame", reason.replace("from", "to"),
              f"{scene} This is the LAST frame of the shot, after the action is complete: {a('end_state')} "
-             f"The shot: {a('summary')}", base_refs[:5], optional, waits)
+             f"The shot: {a('summary')}", base_refs, optional, waits)
         for item in needs:
             if item["kind"] == "frame":
                 item["handoff"] = self._handoff(shot_id, item["variant"])
@@ -265,27 +264,44 @@ class AssetStudio:
         entry["prompt"] = (prompt or "").strip() or None
         self._save_state(shot_id, state)
 
-    async def generate(self, shot_id: str, need_id: str, count: int, prompt: str | None = None) -> int:
-        from workflows import BlockedError
+    def reference_tokens(self, refs, suggested: list[str]) -> list[str]:
+        refs = suggested if refs is None else refs
+        if not isinstance(refs, list) or not all(isinstance(token, str) for token in refs):
+            raise BlockedError("Reference images must be an ordered list of images from the picker.")
+        if len(refs) > MAX_IMAGE_REFERENCES:
+            raise BlockedError(f"Choose up to {MAX_IMAGE_REFERENCES} reference images.")
+        if len(set(refs)) != len(refs):
+            raise BlockedError("Each reference image can only appear once.")
+        for token in refs:
+            try:
+                self.shelf.path(token)
+            except (KeyError, OSError, ValueError) as error:
+                raise BlockedError("A reference image is missing. Remove it or choose it again.") from error
+        return refs
+
+    async def _upload_references(self, refs: list[str]) -> list[str]:
+        paths = [self.shelf.path(token) for token in refs]
+        names = []
+        for token, path in zip(refs, paths):
+            names.append(self.shelf.comfy_input_name(token) or await self.director.comfy.upload_image(
+                path, f"asset_{secrets.token_hex(4)}_{path.name}", self.cfg["comfy_input_subfolder"]))
+        return names
+
+    async def generate(self, shot_id: str, need_id: str, count: int, prompt: str | None = None, refs=None) -> int:
         self.director.bridge.require(True)
         need = next((n for n in self.needs(shot_id)["needs"] if n["id"] == need_id), None)
         if need is None:
             raise KeyError("This shot no longer needs that asset")
         if not 1 <= int(count) <= 8:
             raise BlockedError("Generate between 1 and 8 variants at a time")
-        if prompt is not None:
-            self.set_prompt(shot_id, need_id, None if prompt.strip() == need["default_prompt"].strip() else prompt)
+        refs = self.reference_tokens(refs, need["refs"])
         text = (prompt or need["prompt"]).strip()
         if not text:
             raise BlockedError("The prompt is empty")
-        names = []
-        for token in need["refs"][:6]:
-            path = self.shelf.path(token)
-            names.append(self.shelf.comfy_input_name(token) or await self.director.comfy.upload_image(
-                path, f"asset_{secrets.token_hex(4)}_{path.name}", self.cfg["comfy_input_subfolder"]))
+        build, workflow, model = self._builder()
+        names = await self._upload_references(refs)
         shot = self.inbox.sequence_shot(shot_id)
         prefix = f"{self.inbox.prefix}/assets/{self.inbox.slug(shot['name'])}/{self.inbox.slug(need_id)}"
-        build, workflow = self._builder()
         jobs = []
         for _ in range(int(count)):
             seed = random.randint(0, 2 ** 48)
@@ -294,51 +310,29 @@ class AssetStudio:
                    "project": self.cfg.get("project_id"),
                    "shot": f"{shot['number']} · {shot['name']}", "need": need_id, "label": f"{need['title']} · image",
                    "status": "awaiting_client", "created": now(), "params": {"seed": seed, "prompt": text, "duration": None},
-                   "model": "Nano Banana Pro", "progress": None, "error": None, "assets": [], "prompt_id": None,
-                   "refs": need["refs"], "client_id": self.director.bridge.selected}
+                   "model": model, "progress": None, "error": None, "assets": [], "prompt_id": None,
+                   "refs": refs, "client_id": self.director.bridge.selected}
             job["save_node"] = save_nodes(api, "image")[0]
             self.director.bridge.prepare(job, api, workflow)
             jobs.append(job)
         await self.director.stage_jobs(jobs)
+        if prompt is not None:
+            self.set_prompt(shot_id, need_id, None if prompt.strip() == need["default_prompt"].strip() else prompt)
         return len(jobs)
 
     def _builder(self):
-        """(function that makes the API prompt, workflow graph). Uses the project's image workflow; if that
-        workflow has a problem the user is told what to fix in ComfyUI instead of generating."""
+        """Use the project's image workflow to prepare a native ComfyUI request."""
         if self.pipeline is None:
-            return self.build_prompt, self._workflow()
-        import pipeline as pipeline_module
+            raise BlockedError("No image workflow is configured.")
         loaded = self.pipeline.require("image")
+        generator = loaded["api"][loaded["generator"]]
+        kind = generator["class_type"]
+        model = "Nano Banana 3" if kind == NANO_BANANA_3 else generator["inputs"].get("model") or kind
 
         def build(text, names, seed, aspect, prefix):
-            return pipeline_module.set_image_request(loaded["api"], loaded["generator"], text, names, seed, aspect, prefix,
-                                                     loaded["save_node"])
-        return build, loaded["workflow"]
-
-    def _workflow(self) -> dict:
-        try:
-            return {"nodes": [], "links": [], "version": 0.4}   # the image workflow comes from Setup
-        except (OSError, ValueError):
-            return {"nodes": [], "links": [], "version": 0.4}
-
-    def build_prompt(self, text: str, images: list[str], seed: int, aspect: str, prefix: str) -> dict:
-        """ComfyUI API prompt for the Nano Banana Pro node with up to six reference images."""
-        api = {"gen": {"class_type": "GeminiImage2Node", "_meta": {"title": "Director · Nano Banana Pro"}, "inputs": {
-            "prompt": text, "model": self.cfg.get("image_model", "gemini-3-pro-image-preview"), "seed": seed,
-            "aspect_ratio": aspect, "resolution": self.cfg.get("image_resolution", "2K"),
-            "response_modalities": "IMAGE", "system_prompt": SYSTEM_PROMPT}},
-            "save": {"class_type": "SaveImage", "_meta": {"title": "Director · Save"},
-                     "inputs": {"images": ["gen", 0], "filename_prefix": prefix}}}
-        for index, name in enumerate(images):
-            api[f"ref{index}"] = {"class_type": "LoadImage", "_meta": {"title": f"Director · image {index + 1}"},
-                                  "inputs": {"image": name}}
-        if len(images) == 1:
-            api["gen"]["inputs"]["images"] = ["ref0", 0]
-        elif images:
-            api["batch"] = {"class_type": "BatchImagesNode", "_meta": {"title": "Director · references"},
-                            "inputs": {f"images.image{i}": [f"ref{i}", 0] for i in range(len(images))}}
-            api["gen"]["inputs"]["images"] = ["batch", 0]
-        return api
+            return set_image_request(loaded["api"], loaded["generator"], text, names, seed, aspect, prefix,
+                                     loaded["save_node"])
+        return build, loaded["workflow"], model
 
     def finished(self, job: dict, names: list[str]):
         """Called by Director when an image job ends: its files become candidates of the need."""
@@ -402,12 +396,12 @@ class AssetStudio:
 
     def write_material(self, refs: list[str]) -> tuple[list[Path], list[str]]:
         images, captions = [], []
-        for token in refs[:5]:
+        for token in refs:
             try:
                 images.append(self.shelf.thumb(token, 1024))
                 captions.append(token.split(":", 1)[1])
-            except (KeyError, OSError):
-                continue
+            except (KeyError, OSError) as error:
+                raise BlockedError("A reference image cannot be opened. Remove it or choose it again.") from error
         return images, captions
 
     # ------------------------------------------------------------------ library work: new variants and assets
@@ -422,7 +416,7 @@ class AssetStudio:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(work, indent=1, ensure_ascii=False), encoding="utf-8")
 
-    def library_target(self, kind: str, asset: str, variant: str, description: str = "") -> dict:
+    def library_target(self, kind: str, asset: str, variant: str, description: str = "", refs=None) -> dict:
         """A need-shaped target for an image made from the Library page."""
         if kind not in ("character", "location", "prop"):
             raise KeyError("Choose a character, a location or an object")
@@ -438,8 +432,8 @@ class AssetStudio:
             section = "characters" if kind == "character" else "props"
             key = next((k for k in library[section] if k.lower() == asset.lower()), None) or \
                 (asset if kind == "character" else self.inbox.slug(asset))
-        refs = [self._token(v.get("path")) for v in self.variants(library, kind, key).values()]
-        refs = [r for r in refs if r][:3]
+        suggested = [self._token(v.get("path")) for v in self.variants(library, kind, key).values()]
+        refs = self.reference_tokens(refs, list(dict.fromkeys(r for r in suggested if r))[:3])
         wanted = description.strip() or variant.replace("_", " ")
         if kind == "character":
             prompt = (f"The person in image 1, exactly the same face, hair, build and age: {wanted}. One person only, "
@@ -485,20 +479,17 @@ class AssetStudio:
         return result
 
     async def generate_library(self, kind: str, asset: str, variant: str, description: str, count: int,
-                               prompt: str | None = None) -> dict:
-        from workflows import BlockedError
+                               prompt: str | None = None, refs=None) -> dict:
         self.director.bridge.require(True)
-        target = self.library_target(kind, asset, variant, description)
+        target = self.library_target(kind, asset, variant, description, refs)
         if not 1 <= int(count) <= 8:
             raise BlockedError("Generate between 1 and 8 variants at a time")
         text = (prompt or target["prompt"]).strip()
-        names = []
-        for token in target["refs"]:
-            path = self.shelf.path(token)
-            names.append(await self.director.comfy.upload_image(
-                path, f"asset_{secrets.token_hex(4)}_{path.name}", self.cfg["comfy_input_subfolder"]))
+        if not text:
+            raise BlockedError("The prompt is empty")
+        build, workflow, model = self._builder()
+        names = await self._upload_references(target["refs"])
         prefix = f"{self.inbox.prefix}/assets/library/{self.inbox.slug(target['id'])}"
-        build, workflow = self._builder()
         jobs = []
         for _ in range(int(count)):
             seed = random.randint(0, 2 ** 48)
@@ -506,7 +497,7 @@ class AssetStudio:
                    "project": self.cfg.get("project_id"),
                    "shot_id": None, "shot": "Library", "need": target["id"], "label": f"{target['title']} \u00b7 image",
                    "status": "awaiting_client", "created": now(), "params": {"seed": seed, "prompt": text, "duration": None},
-                   "model": "Nano Banana Pro", "progress": None, "error": None, "assets": [], "prompt_id": None,
+                   "model": model, "progress": None, "error": None, "assets": [], "prompt_id": None,
                    "refs": target["refs"], "client_id": self.director.bridge.selected}
             api = build(text, names, seed, target["aspect"], prefix)
             job["save_node"] = save_nodes(api, "image")[0]

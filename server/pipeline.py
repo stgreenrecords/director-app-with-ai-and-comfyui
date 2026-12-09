@@ -17,8 +17,13 @@ from pathlib import Path
 import compose
 from converter import Converter, ConverterError, dangling_links, missing_required
 
+IMAGE_WORKFLOW = "Director - Images - Nano Banana 3.json"
+LEGACY_IMAGE_WORKFLOW = "Director - Images - Nano Banana Pro.json"
+NANO_BANANA_3 = "GeminiNanoBanana3"
+MAX_IMAGE_REFERENCES = 10
 MUSIC_WORKFLOW = "Director - LTX - Music Video.json"
-PACKAGED_MUSIC = Path(__file__).resolve().parents[1] / "workflows" / MUSIC_WORKFLOW
+DEFAULT_WORKFLOWS = {"image": IMAGE_WORKFLOW, "video_ltx_audio": MUSIC_WORKFLOW}
+BUNDLED_DIR = Path(__file__).resolve().parents[1] / "workflows"
 
 ROLES = {
     "image": {"label": "Images", "what": "characters, locations, objects and frames", "kind": "image", "family": None},
@@ -232,6 +237,8 @@ def image_generator(api: dict, object_info: dict, output: str | None = None) -> 
 def set_image_request(api: dict, generator: str, text: str, images: list[str], seed: int, aspect: str | None,
                       prefix: str, output: str | None = None) -> dict:
     """Fill an image workflow's API prompt: prompt text, reference images, seed, aspect ratio and save folder."""
+    if len(images) > MAX_IMAGE_REFERENCES:
+        raise compose.ComposeError(f"Choose up to {MAX_IMAGE_REFERENCES} reference images.")
     options = compose.save_nodes(api, "image")
     output = output or (options[0] if len(options) == 1 else None)
     if output not in options:
@@ -244,13 +251,20 @@ def set_image_request(api: dict, generator: str, text: str, images: list[str], s
     new[owner[0]]["inputs"][owner[1]] = text
     for node_id, key in compose.seed_slots(new) or []:
         new[node_id]["inputs"][key] = seed
-    if aspect and isinstance(inputs.get("aspect_ratio"), str):
-        inputs["aspect_ratio"] = aspect
-    inputs.pop("images", None)
+    native_refs = new[generator]["class_type"] == NANO_BANANA_3
+    aspect_key = "resolution.aspect_ratio" if native_refs else "aspect_ratio"
+    if aspect and isinstance(inputs.get(aspect_key), str):
+        inputs[aspect_key] = aspect
+    for key in list(inputs):
+        if key == "images" or (native_refs and key.startswith("images.")):
+            del inputs[key]
     for index, name in enumerate(images):
         new[f"director_image_{index + 1}"] = {"class_type": "LoadImage", "_meta": {"title": f"Director · image {index + 1}"},
                                          "inputs": {"image": name}}
-    if len(images) == 1:
+    if native_refs:
+        for index in range(1, len(images) + 1):
+            inputs[f"images.image_{index}"] = [f"director_image_{index}", 0]
+    elif len(images) == 1:
         inputs["images"] = ["director_image_1", 0]
     elif images:
         new["director_images"] = {"class_type": "BatchImagesNode", "_meta": {"title": "Director · references"},
@@ -279,14 +293,13 @@ class Pipeline:
     # ------------------------------------------------------------------ files
     def files(self) -> list[str]:
         names = {path.name for path in self.dir.glob("*.json")}
-        if PACKAGED_MUSIC.is_file():
-            names.add(MUSIC_WORKFLOW)
+        names.update(name for name in DEFAULT_WORKFLOWS.values() if (BUNDLED_DIR / name).is_file())
         return sorted(names, key=str.lower)
 
     def path(self, name: str) -> Path:
         installed = self.dir / name
-        if name == MUSIC_WORKFLOW and not installed.is_file():
-            return PACKAGED_MUSIC
+        if name in DEFAULT_WORKFLOWS.values() and not installed.is_file():
+            return BUNDLED_DIR / name
         return installed
 
     def _object_info(self):
@@ -332,8 +345,9 @@ class Pipeline:
         name = self.choices.get(role)
         if name and self.path(name).is_file():
             return name
-        if role == "video_ltx_audio" and self.path(MUSIC_WORKFLOW).is_file():
-            return MUSIC_WORKFLOW
+        default = DEFAULT_WORKFLOWS.get(role)
+        if default and self.path(default).is_file():
+            return default
         fitting = self.fitting(role)
         return max(fitting, key=lambda n: self.path(n).stat().st_mtime, default=None)
 
@@ -354,8 +368,8 @@ class Pipeline:
         spec = ROLES[role]
         name = self.choices.get(role)
         chosen_by = "you" if name else "Director (newest file that fits)"
-        if not name and role == "video_ltx_audio" and self.path(MUSIC_WORKFLOW).is_file():
-            chosen_by = "Director (music-video template)"
+        if not name and role in DEFAULT_WORKFLOWS and self.path(DEFAULT_WORKFLOWS[role]).is_file():
+            chosen_by = "Director (bundled workflow)"
         if name and not self.path(name).is_file():
             return self._report(role, name, chosen_by, [("error", f"The workflow file {name} is no longer in ComfyUI's "
                                                          "workflows folder.", "Save it again in ComfyUI, or choose another file here.")])
@@ -393,8 +407,9 @@ class Pipeline:
         for node_id, kind in sorted(loaded["unknown"].items()):
             if node_id not in used:
                 continue
-            problems.append(("error", f"The node type {kind} is not installed in ComfyUI ({label(node_id)}).",
-                             "Install the missing node pack in ComfyUI, or replace the node."))
+            fix = ("Update ComfyUI to a build that includes Nano Banana 3." if kind == NANO_BANANA_3
+                   else "Install the missing node pack in ComfyUI, or replace the node.")
+            problems.append(("error", f"The node type {kind} is not installed in ComfyUI ({label(node_id)}).", fix))
         for node_id, item in api.items():
             spec_in = (info.get(item["class_type"]) or {}).get("input") or {}
             if node_id not in used or (str(item["class_type"]).startswith("Load") and "Image" in item["class_type"]):
