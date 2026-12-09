@@ -2,16 +2,19 @@
 
     .venv/Scripts/python.exe tests/test_prompting.py
 """
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP / "server"))
 
 import assistant  # noqa: E402
 import prompting  # noqa: E402
+from config import load_config  # noqa: E402
 
 
 class GuidanceTests(unittest.TestCase):
@@ -80,6 +83,54 @@ class FitStorageTests(unittest.TestCase):
 
 
 class AssistantTests(unittest.TestCase):
+    def test_provider_settings_reach_the_cli_and_cli_defaults_omit_flags(self):
+        def respond(command, **kwargs):
+            if command[0] == "claude":
+                return assistant.subprocess.CompletedProcess(command, 0, stdout=b'{"structured_output": {"ok": true}}')
+            Path(command[command.index("--output-last-message") + 1]).write_text('{"ok": true}', encoding="utf-8")
+            return assistant.subprocess.CompletedProcess(command, 0)
+
+        cfg = {"assistant_models": {"codex": "gpt-6.2-sol", "claude": "sonnet"},
+               "codex_reasoning_effort": "high", "claude_reasoning_effort": "medium"}
+        helper = assistant.Assistant(cfg)
+        helper._paths = {"codex": "codex", "claude": "claude"}
+        with patch.object(assistant.subprocess, "run", side_effect=respond) as run:
+            for provider, model, effort in (("codex", "gpt-6.2-sol", ["-c", 'model_reasoning_effort="high"']),
+                                             ("claude", "sonnet", ["--effort", "medium"])):
+                with self.subTest(provider=provider):
+                    self.assertTrue(helper.run(provider, "check", [], {})["data"]["ok"])
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[command.index("--model") + 1], model)
+                    pos = command.index(effort[1])
+                    self.assertEqual(command[pos - 1:pos + 1], effort)
+            cfg.clear()
+            for provider in helper._paths:
+                helper.run(provider, "check", [], {})
+                command = run.call_args.args[0]
+                self.assertNotIn("--model", command)
+                self.assertNotIn("--effort", command)
+                self.assertFalse(any(arg.startswith("model_reasoning_effort=") for arg in command))
+
+    def test_saving_assistant_settings_preserves_other_provider_and_allows_reset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text('{"codex_reasoning_effort": "high", "comfy_url": "http://127.0.0.1:8188"}', encoding="utf-8")
+            helper = assistant.Assistant(load_config(path))
+            self.assertEqual(helper.save_settings(path, "claude", "sonnet[1m]", "medium")["model"], "sonnet[1m]")
+            self.assertEqual(helper.settings("claude")["reasoning_effort"], "medium")
+            self.assertEqual(helper.settings("codex")["reasoning_effort"], "high")
+            self.assertEqual(assistant.Assistant(load_config(path)).settings("claude")["model"], "sonnet[1m]")
+            saved = path.read_bytes()
+            for provider, model, effort in (("other", "", ""), ("claude", "--model", "high"), ("claude", "", "none")):
+                with self.subTest(provider=provider, model=model, effort=effort):
+                    with self.assertRaises(ValueError):
+                        helper.save_settings(path, provider, model, effort)
+                    self.assertEqual(path.read_bytes(), saved)
+            helper.save_settings(path, "claude", "", "")
+            self.assertEqual(helper.settings("claude")["reasoning_effort"], "")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                             {"codex_reasoning_effort": "high", "comfy_url": "http://127.0.0.1:8188", "assistant_models": {}})
+
     def test_unknown_or_missing_provider_is_refused(self):
         helper = assistant.Assistant({})
         helper._paths = {"codex": None, "claude": None}

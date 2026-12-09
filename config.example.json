@@ -8,5 +8,7 @@
   "comfy_custom_nodes_dir": "C:/path/to/ComfyUI/custom_nodes",
   "claude_cli": "",
   "codex_cli": "",
+  "codex_reasoning_effort": null,
+  "claude_reasoning_effort": null,
   "assistant_models": {}
 }

@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
+from store import _atomic_write
+
 APP_DIR = Path(__file__).resolve().parent.parent
+_CONFIG_WRITE_LOCK = threading.Lock()
 
 DEFAULTS = {
     "project_root": "{app_dir}/data/first-project",
@@ -94,3 +99,12 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
     cfg = Config(merged)
     cfg["_path"] = str(p)
     return cfg
+
+
+@contextmanager
+def edit_config(path: Path):
+    """Edit the saved settings without overwriting another Director update."""
+    with _CONFIG_WRITE_LOCK:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        yield settings
+        _atomic_write(path, settings)

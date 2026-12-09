@@ -339,6 +339,7 @@ async def _setup() -> dict:
     data["fits"] = await asyncio.to_thread(lambda: {role: current.pipeline.fitting(role) for role in JOBS})
     data["jobs"] = {role: spec["kind"] for role, spec in JOBS.items()}
     data["assistants"] = await asyncio.to_thread(ASSISTANT.providers)
+    data["assistant_settings"] = {provider: ASSISTANT.settings(provider) for provider in PROVIDERS}
     cfg = current.cfg
     data["folders"] = {"Project folder": cfg["project_root"], "Asset library": f"{cfg['project_root']}/reference_images",
                        "Shot plans": str(current.plans.dir), "Approved takes": cfg["approved_video_dir"],
@@ -349,6 +350,16 @@ async def _setup() -> dict:
 @app.get("/api/setup")
 async def setup():
     return await _setup()
+
+
+@app.post("/api/setup/assistants/{provider}")
+async def setup_assistant(provider: str, body: dict = Body(...)):
+    try:
+        return ASSISTANT.save_settings(CFG.path, provider, body.get("model"), body.get("reasoning_effort"))
+    except ValueError as e:
+        _err(e)
+    except OSError as e:
+        _err(e, 409)
 
 
 @app.post("/api/setup/check")

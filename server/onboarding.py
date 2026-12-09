@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from config import load_config
+from config import edit_config, load_config
 from pipeline import IMAGE_WORKFLOW, MUSIC_WORKFLOW
 
 APP = Path(__file__).resolve().parent.parent
@@ -681,9 +681,8 @@ class Onboarding:
         if key not in CONFIG_KEYS:
             raise ValueError(f"{key} cannot be set by the setup")
         path = Path(self.ctx.config_path)
-        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        data[key] = value
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with edit_config(path) as settings:
+            settings[key] = value
         if key == "comfy_url":
             self.ctx.cfg["comfy_url"] = value
         with self.lock:

@@ -8,12 +8,20 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
+from config import edit_config
+
 PROVIDERS = {"codex": "Codex", "claude": "Claude Code"}
+EFFORT_LEVELS = {
+    "codex": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
+    "claude": ("low", "medium", "high", "xhigh", "max"),
+}
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+\-]*(?:\[[A-Za-z0-9._+\-]+\])?")
 
 
 class AssistantError(RuntimeError):
@@ -61,6 +69,40 @@ class Assistant:
         return [{"id": key, "label": label, "available": bool(paths[key]), "path": paths[key]}
                 for key, label in PROVIDERS.items()]
 
+    def settings(self, provider: str) -> dict:
+        cfg = self.cfg.copy()
+        return {"model": (cfg.get("assistant_models") or {}).get(provider) or "",
+                "reasoning_effort": cfg.get(f"{provider}_reasoning_effort") or "",
+                "effort_options": EFFORT_LEVELS[provider]}
+
+    def save_settings(self, path: Path, provider: str, model, effort) -> dict:
+        if provider not in PROVIDERS:
+            raise ValueError("Choose Codex or Claude Code.")
+        if not isinstance(model, str) or not isinstance(effort, str):
+            raise ValueError("Enter a model name and choose a reasoning effort. Blank values use CLI defaults.")
+        model, effort = model.strip(), effort.strip()
+        if model and (len(model) > 160 or not MODEL_NAME.fullmatch(model)):
+            raise ValueError("Enter a model name or alias supported by the assistant's command-line tool.")
+        if effort and effort not in EFFORT_LEVELS[provider]:
+            raise ValueError("Choose a reasoning effort offered for this assistant.")
+
+        effort_key = f"{provider}_reasoning_effort"
+        with edit_config(path) as settings:
+            models = settings.get("assistant_models") or {}
+            if not isinstance(models, dict):
+                raise ValueError("The assistant models setting must be an object.")
+            if model:
+                models[provider] = model
+            else:
+                models.pop(provider, None)
+            settings["assistant_models"] = models
+            if effort:
+                settings[effort_key] = effort
+            else:
+                settings.pop(effort_key, None)
+        self.cfg.update({"assistant_models": models, effort_key: effort or None})
+        return self.settings(provider)
+
     def run(self, provider: str, prompt: str, images: list[Path], schema: dict, timeout: int = 420) -> dict:
         """-> {"data": answer matching the schema, "provider", "model"}"""
         if provider not in PROVIDERS:
@@ -68,7 +110,8 @@ class Assistant:
         path = self.paths().get(provider) or self.paths(refresh=True).get(provider)
         if not path:
             raise AssistantError(f"{PROVIDERS[provider]} was not found on this computer")
-        model = (self.cfg.get("assistant_models") or {}).get(provider)
+        settings = self.settings(provider)
+        model = settings["model"] or None
         with tempfile.TemporaryDirectory(prefix="director-assist-") as folder:
             job = Path(folder)
             names = []
@@ -78,13 +121,13 @@ class Assistant:
                 names.append(target.name)
             runner = self._codex if provider == "codex" else self._claude
             try:
-                data = runner(path, job, prompt, names, schema, model, timeout)
+                data = runner(path, job, prompt, names, schema, model, timeout, settings["reasoning_effort"])
             except subprocess.TimeoutExpired:
                 raise AssistantError(f"{PROVIDERS[provider]} did not answer within {timeout} seconds") from None
         return {"data": data, "provider": provider, "model": model}
 
     @staticmethod
-    def _codex(path, job, prompt, names, schema, model, timeout):
+    def _codex(path, job, prompt, names, schema, model, timeout, effort):
         (job / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
         result = job / "result.json"
         command = [path, "exec", "--cd", str(job), "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
@@ -92,6 +135,8 @@ class Assistant:
                    "--output-schema", str(job / "schema.json"), "--output-last-message", str(result)]
         if model:
             command += ["--model", model]
+        if effort:
+            command += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
         for name in names:
             command += ["--image", str(job / name)]
         proc = subprocess.run([*command, "-"], input=prompt.encode("utf-8"), capture_output=True, timeout=timeout)
@@ -113,7 +158,7 @@ class Assistant:
             raise AssistantError("Codex returned an answer that is not valid JSON") from None
 
     @staticmethod
-    def _claude(path, job, prompt, names, schema, model, timeout):
+    def _claude(path, job, prompt, names, schema, model, timeout, effort):
         if names:
             prompt = ("Before answering, open these image files in the current folder with the Read tool and look at "
                       "them: " + ", ".join(names) + ".\n\n" + prompt)
@@ -123,6 +168,8 @@ class Assistant:
             command += ["--allowedTools", "Read"]
         if model:
             command += ["--model", model]
+        if effort:
+            command += ["--effort", effort]
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CODE", "CLAUDECODE"))}
         proc = subprocess.run(command, input=prompt.encode("utf-8"), capture_output=True, timeout=timeout, cwd=str(job),
                               env=env)

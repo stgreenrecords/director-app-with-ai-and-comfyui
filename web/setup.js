@@ -126,6 +126,46 @@ function statusLine(level, text) {
   return line;
 }
 
+function assistantSetupRow(provider, prefs) {
+  const row = el("div", "flow");
+  const top = el("div", "flow-top");
+  const status = provider.available ? "Found on this computer" : "Not found on this computer";
+  const name = el("div", "flow-name");
+  name.append(el("strong", "", provider.label), statusLine(provider.available ? "ok" : "unknown", status));
+  const edit = el("button", "btn btn-sm btn-ghost", "Configure");
+  edit.setAttribute("aria-label", `Configure ${provider.label}`);
+  const facts = el("dl", "setup-facts");
+  const model = el("dd", "", prefs.model || "CLI default");
+  const effort = el("dd", "", prefs.reasoning_effort || "CLI default");
+  facts.append(el("dt", "", "Model"), model, el("dt", "", "Reasoning effort"), effort);
+  edit.onclick = async () => {
+    const levels = [...new Set([...prefs.effort_options, prefs.reasoning_effort].filter(Boolean))];
+    const answer = await ask({title: `Configure ${provider.label}`, okLabel: "Save settings",
+      text: "Leave the model blank to use the command-line default. Available reasoning levels depend on the model.",
+      fields: [
+        {id: "model", label: "Model", placeholder: "CLI default", value: prefs.model},
+        {id: "reasoning_effort", label: "Reasoning effort", value: prefs.reasoning_effort,
+          options: [{value: "", label: "CLI default"}, ...levels.map(value => ({value, label: value}))]},
+      ],
+    });
+    if (!answer) return;
+    edit.disabled = true;
+    try {
+      const saved = await api(`/api/setup/assistants/${provider.id}`, answer);
+      Object.assign(prefs, saved);
+      if (setup.data) setup.data.assistant_settings[provider.id] = saved;
+      model.textContent = saved.model || "CLI default";
+      effort.textContent = saved.reasoning_effort || "CLI default";
+      toast("Assistant settings saved.", "ok");
+      if (!row.isConnected && state.view === "setup") refreshSetup();
+    } catch (error) { toast(error.message, "err"); }
+    finally { edit.disabled = false; }
+  };
+  top.append(name, edit);
+  row.append(top, facts);
+  return row;
+}
+
 function paintSetup(data, holder) {
   holder.replaceChildren();
   const head = el("div", "shot-head");
@@ -319,9 +359,8 @@ function paintSetup(data, holder) {
   holder.append(flows);
 
   // assistants
-  const helpers = setupSection("Assistants", "They write prompts, check takes against their prompt and review shot plans.");
-  data.assistants.forEach(provider => helpers.append(statusLine(provider.available ? "ok" : "unknown",
-    `${provider.label}: ${provider.available ? "found on this computer" : "not found on this computer"}`)));
+  const helpers = setupSection("Assistants", "Settings apply to new requests across all projects.");
+  data.assistants.forEach(provider => helpers.append(assistantSetupRow(provider, data.assistant_settings[provider.id])));
   holder.append(helpers);
 
   const rerunLine = el("p", "hint");

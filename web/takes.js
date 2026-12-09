@@ -45,8 +45,13 @@ function ask({ title, text, fields = [], okLabel = "OK", danger = false }) {
     fields.forEach(field => {
       const label = el("label", "fld");
       label.append(el("span", "", field.label));
-      const input = el(field.multiline ? "textarea" : "input");
+      const input = el(field.options ? "select" : field.multiline ? "textarea" : "input");
       if (field.multiline) input.rows = 3;
+      for (const {value, label} of field.options || []) {
+        const option = el("option", "", label);
+        option.value = value;
+        input.append(option);
+      }
       input.value = field.value || "";
       input.placeholder = field.placeholder || "";
       inputs[field.id] = input;

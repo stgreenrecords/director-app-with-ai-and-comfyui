@@ -85,8 +85,11 @@ Written by the guided setup; `config.example.json` shows the keys. The ones that
 | `comfy_custom_nodes_dir` | ComfyUI's extensions folder | found by the setup |
 | `claude_cli`, `codex_cli` | Full path of the assistant's program | found automatically |
 | `assistant_models` | Optional model name per assistant, for example `{"claude": "...", "codex": "..."}` | the assistant's own default |
+| `codex_reasoning_effort`, `claude_reasoning_effort` | Optional reasoning effort supported by the selected model, for example `"high"` | the assistant's own default |
 
 If you change the port after the setup, run the guided setup again (Setup page, "Run the guided setup again") so the bridge in ComfyUI points at the new address.
+
+In **Setup → Assistants**, choose **Configure** for Codex or Claude Code to change its model and reasoning effort. Director uses the saved values on the next assistant request in any project.
 
 ## Inside ComfyUI
 
