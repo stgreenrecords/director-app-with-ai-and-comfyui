@@ -269,6 +269,15 @@ class AssetTests(unittest.TestCase):
         for part in ("Tom \u00b7 back view (character)", "image 1: characters/Tom.png", "Invent no story facts",
                      "make it colder", "== Current prompt (improve it) ==", "from directly behind", "- Angle: From behind"):
             self.assertIn(part, text)
+        self.assertNotIn("image guidance", text)     # nothing is announced when no skill text was found
+        guided = self.studio.write_request(need["title"], need["kind"], need["why"], need["prompt"], captions,
+                                           "## Camera\n- Angle: From behind", "make it colder",
+                                           [{"file": "skills/still-prompt-composition/SKILL.md",
+                                             "text": "Stand to one side of the doorway."}])
+        for part in ("apply the image guidance at the end", "== Image guidance ==",
+                     "### skills/still-prompt-composition/SKILL.md", "Stand to one side of the doorway."):
+            self.assertIn(part, guided)
+        self.assertLess(guided.index("== Shot plan =="), guided.index("== Image guidance =="))
 
 
 if __name__ == "__main__":

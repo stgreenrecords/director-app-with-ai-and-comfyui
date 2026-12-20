@@ -110,6 +110,47 @@ function render() {
   else renderShot(currentView());
 }
 
+// ---------------------------------------------------------------- project export
+let exporting = false;
+function exportButton() {
+  const button = el("button", "btn btn-sm btn-ghost export-project", exporting ? "Preparing ZIP…" : "Export project");
+  button.disabled = exporting;
+  button.onclick = exportProject;
+  return button;
+}
+
+async function exportProject() {
+  if (exporting) return;
+  const confirmed = await ask({title: "Export project",
+    text: "Download a ZIP with the story, assistant inputs, questions, decisions, script versions, storyboard and source media. All takes are included, even hidden and rejected ones. Unzip it and open index.html to browse offline.",
+    okLabel: "Download ZIP"});
+  if (!confirmed || exporting) return;
+  function setBusy(busy) {
+    exporting = busy;
+    document.querySelectorAll(".export-project").forEach(button => {
+      button.disabled = busy;
+      button.textContent = busy ? "Preparing ZIP…" : "Export project";
+    });
+  }
+  setBusy(true);
+  try {
+    if ($("#main .story") && story.dirty && !await saveStory()) throw new Error("Save the story before exporting.");
+    await story.writing;
+    if (story.dirty) throw new Error("The story has unsaved changes. Open Story and save them before exporting.");
+    await drafts.flush();
+    const result = await api("/api/export", {});
+    const link = el("a");
+    link.href = projectPath(result.download);
+    link.download = "";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    toast(`Export ready · ${result.shots} shots · ${result.takes} takes · ${result.versions} script versions`, "ok");
+    if (result.warnings) toast(`Export has ${result.warnings} warning(s). See index.html for details.`, "err");
+  } catch (error) { toast(error.message, "err"); }
+  finally { setBusy(false); }
+}
+
 // ---------------------------------------------------------------- sequence board
 async function renderBoard(main) {
   const holder = el("div", "view");
@@ -124,7 +165,7 @@ async function renderBoard(main) {
   const play = el("button", "btn btn-ghost", "▶ Play approved takes");
   play.disabled = !sequenceShots().some(view => view.approved_take);
   play.onclick = playSequence;
-  top.append(add, many, play);
+  top.append(add, many, play, exportButton());
   holder.append(top);
   holder.append(el("p", "hint", "Your shots in the order of the film. Each shot goes through four steps: plan it, get its assets ready, generate and pick takes, and approve the final take."));
   const list = el("div", "board");
@@ -214,7 +255,7 @@ function workspaceHead(shot, main) {
     tool("Edit", async () => {
       let row = {};
       try { row = (await api("/api/story")).shots.find(item => item.shot_id === shot.key) || {}; } catch { /* edit with what the page knows */ }
-      const answer = await ask({ title: `Shot ${shot.number}`, okLabel: "Save", text: "This is the shot's row in the story's shot split.",
+      const answer = await ask({ title: `Shot ${shot.number}`, draftKey: shot.key, okLabel: "Save", text: "This is the shot's row in the story's shot split.",
         fields: [{ id: "title", label: "Name", value: row.title || shot.label, required: true },
           { id: "action", label: "What we see and hear, from the first frame to the last", value: row.action || shot.note || "", multiline: true },
           { id: "purpose", label: "What the shot is for", value: row.purpose || "" },
@@ -453,8 +494,12 @@ function assetCard(data, need) {
   const editor = el("textarea", "asset-prompt");
   editor.rows = 5;
   editor.value = need.prompt;
+  drafts.bind(editor, "asset", shotKey, need.id);
   editor.hidden = !studio.openPrompt.has(need.id);
-  editor.onchange = () => call("prompt", { prompt: editor.value });
+  editor.onchange = async () => {
+    const clear = drafts.checkpoint([editor]);
+    if (await call("prompt", {prompt: editor.value})) clear();
+  };
   const edit = el("button", "btn btn-sm btn-ghost", need.prompt_edited ? "Edit prompt (changed)" : "Edit prompt");
   edit.onclick = () => { studio.openPrompt.has(need.id) ? studio.openPrompt.delete(need.id) : studio.openPrompt.add(need.id); editor.hidden = !studio.openPrompt.has(need.id); if (!editor.hidden) editor.focus(); };
   const generate = el("button", "btn btn-sm btn-gen", need.candidates.length || need.token ? "Generate more" : "Generate");
@@ -493,6 +538,7 @@ function assetCard(data, need) {
       const result = await api("/api/assets/write", { provider: $("#assistant").value, shot_id: shotKey, need: need.id,
         current: editor.value, refs: refs.value() });
       editor.value = result.prompt;
+      drafts.save(editor);
       editor.hidden = false;
       studio.openPrompt.add(need.id);
       notes.replaceChildren(...result.notes.map(note => el("li", "", note)), ...result.questions.map(question => el("li", "", `Question for you: ${question}`)));
@@ -576,6 +622,12 @@ function variantForm(data, holder, preset) {
   const notes = el("ul", "hint asset-notes");
   notes.hidden = true;
   if (preset) { kind.value = preset.kind; asset.value = preset.name; kind.disabled = true; asset.disabled = true; }
+  const scope = ["library", preset?.kind, preset?.key || preset?.name];
+  drafts.bind(kind, ...scope, "kind");
+  drafts.bind(asset, ...scope, "asset");
+  drafts.bind(variant, ...scope, "variant");
+  drafts.bind(description, ...scope, "description");
+  if (drafts.bind(promptBox, ...scope, "prompt")) promptBox.hidden = false;
   const suggestions = () => {
     const name = asset.value.trim().replace(/\s+/g, " ").toLowerCase();
     const existing = preset || data.assets.find(item => item.kind === kind.value &&
@@ -591,7 +643,7 @@ function variantForm(data, holder, preset) {
   count.value = localStorage.getItem("studio.variants") || 4;
   const check = () => { const f = fields(); if (!f.asset || !f.variant) { toast("Give the asset a name and the variant a short label", "err"); return null; } return f; };
   const show = el("button", "btn btn-sm btn-ghost", "Show prompt");
-  show.onclick = async () => { const f = check(); if (!f) return; try { const target = await api("/api/assets/library/target", f); promptBox.value = target.prompt; promptBox.hidden = false; } catch (error) { toast(error.message, "err"); } };
+  show.onclick = async () => { const f = check(); if (!f) return; try { const target = await api("/api/assets/library/target", f); promptBox.value = target.prompt; drafts.save(promptBox); promptBox.hidden = false; } catch (error) { toast(error.message, "err"); } };
   const write = el("button", "btn btn-sm btn-ghost", `Write prompt with ${providerLabel()}`);
   write.disabled = !$("#assistant").value;
   write.onclick = async () => {
@@ -602,6 +654,7 @@ function variantForm(data, holder, preset) {
     try {
       const result = await api("/api/assets/write", { provider: $("#assistant").value, ...f, current: promptBox.hidden ? "" : promptBox.value, instruction: f.description });
       promptBox.value = result.prompt;
+      drafts.save(promptBox);
       promptBox.hidden = false;
       notes.replaceChildren(...result.notes.map(note => el("li", "", note)), ...result.questions.map(question => el("li", "", `Question for you: ${question}`)));
       notes.hidden = !notes.children.length;
@@ -618,7 +671,9 @@ function variantForm(data, holder, preset) {
     form.dataset.generating = "1";
     generate.disabled = true;
     try {
+      const clear = drafts.checkpoint([asset, variant, description, promptBox, kind]);
       const result = await api("/api/assets/library/generate", { ...f, count: Number(count.value), prompt: promptBox.hidden ? null : promptBox.value });
+      clear();
       toast(`${result.queued} image(s) queued. They appear on the asset when they finish.`, "ok");
       studio.libraryForm = null;
       studio.libraryPrint = "";
@@ -737,6 +792,8 @@ async function queueShots() {
     count.max = "30";
     count.value = shot.count;
     count.disabled = shot.state !== "ready";
+    drafts.bind(tick, "queue", shot.id, "selected");
+    drafts.bind(count, "queue", shot.id, "count");
     count.title = "Number of takes";
     const text = el("span", "qs-name");
     text.append(el("strong", "", `${shot.number} · ${shot.name}`), el("span", "hint", shot.state === "ready" ? shot.workflow : STATE[shot.state]));

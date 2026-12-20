@@ -1,0 +1,6 @@
+interface:
+  display_name: "Still Prompt Composition"
+  short_description: "Picture decisions for the prompt of one still image"
+  default_prompt: "Use $still-prompt-composition before writing the prompt for this still image, then return one finished prompt."
+policy:
+  allow_implicit_invocation: true

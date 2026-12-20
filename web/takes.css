@@ -387,6 +387,8 @@ body.dragging .drop-new { color: var(--text); border-color: var(--approve); }
 .st-facts { display: grid; grid-template-columns: 200px 200px minmax(0, 1fr); gap: 10px; }
 .st-line { display: flex; gap: 10px; align-items: flex-end; margin-top: 8px; flex-wrap: wrap; }
 .st-line .grow, .fld.grow { flex: 1; min-width: 240px; }
+#script-versions { width: 100%; min-width: 0; text-overflow: ellipsis; }
+#script-review { white-space: normal; }
 .st-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .st-mode { text-align: left; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 12px 14px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; color: var(--text); font: inherit; }
 .st-mode span { color: var(--muted); font-size: 12px; line-height: 1.45; }

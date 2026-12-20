@@ -81,6 +81,7 @@ async function openGenerate(fromSha, shotId) {
   fillShots(take ? take.shot_id : shotId || (view?.kind === "shot" ? view.key : ""));
   $("#gen-shot").disabled = Boolean(installed);
   $("#gen-title").textContent = take ? "More takes of this setup" : "New setup";
+  gen.savedDuration = null;
   $("#gen-count").value = localStorage.getItem("takes.count") || 8;
   $("#gen-duration").value = "";
   if (!take) gen.prompts = { ...(savedPrompts()[$("#gen-shot").value] || {}) };
@@ -103,7 +104,7 @@ async function openGenerate(fromSha, shotId) {
         if (!chosen.problem) { first = chosen; gen.manual = true; gen.bindings = saved.bindings || {}; }
         if (saved.prompt) gen.prompts[chosen.family] = saved.prompt;
         if (saved.count) $("#gen-count").value = saved.count;
-        if (saved.duration && !installed && !setup.audio) setTimeout(() => { $("#gen-duration").value = saved.duration; }, 0);
+        if (saved.duration && !installed && !setup.audio) gen.savedDuration = saved.duration;
       } else {
         gen.images = [...(installed ? [] : setup.images.references.map(image => item(image, "ref"))),
           ...(setup.images.first ? [item(setup.images.first, "first")] : []), ...(setup.images.last ? [item(setup.images.last, "last")] : [])].slice(0, 5);
@@ -152,10 +153,18 @@ async function selectBase(id, first, bindings = {}) {
       }
     }
   }
-  if (first || !$("#gen-duration").value || bindings.duration) $("#gen-duration").value = info.duration ?? "";
+  $("#gen-duration").value = (first && !info.duration_locked && gen.savedDuration) || info.duration || "";
   $("#gen-duration").disabled = info.duration === null || Boolean(info.duration_locked) || info.kind === "first_audio";
   $("#gen-prompt").value = gen.prompts[info.family] ?? (info.duration_locked ? info.prompt || "" : "");
+  bindGenerationFields();
   renderGenerate();
+}
+
+function bindGenerationFields() {
+  const shot = $("#gen-shot").value;
+  for (const id of ["gen-prompt", "gen-instruction", "gen-duration", "gen-count"]) {
+    drafts.bind($("#" + id), "generate", shot, gen.base, id);
+  }
 }
 
 /* Which workflow suits the images as they are now. The model stays the one in use (or the one the plan names);
@@ -497,22 +506,27 @@ $("#gen-audio-file").onchange = event => {
 };
 $("#gen-base").onchange = event => { gen.manual = true; selectBase(event.target.value); };
 $("#gen-go").onclick = queueGenerate;
-$("#gen-example").onclick = () => { $("#gen-prompt").value = gen.info.prompt || ""; validateGenerate(); };
+$("#gen-example").onclick = () => { $("#gen-prompt").value = gen.info.prompt || ""; drafts.save($("#gen-prompt")); validateGenerate(); };
 ["gen-prompt", "gen-count"].forEach(id => { $("#" + id).oninput = validateGenerate; });
 $("#gen-shot").onchange = async () => {
   if ($("#gen-shot").value === "__new") {
     const answer = await ask({ title: "New shot", okLabel: "Add shot", text: "It is added at the end of the sequence.",
       fields: [{ id: "name", label: "Name", placeholder: "For example: She hears the footstep", required: true }] });
     let created = null;
-    if (answer) { try { created = await api("/api/sequence", { name: answer.name }); await load(); } catch (error) { toast(error.message, "err"); } }
+    if (answer) { try { created = await api("/api/sequence", { name: answer.name }); answer.clearDrafts(); await load(); } catch (error) { toast(error.message, "err"); } }
     fillShots(created?.id || "");
   }
+  if (!gen.info) return;
+  if (!gen.source) {
+    gen.prompts = savedPrompts()[$("#gen-shot").value] || {};
+    $("#gen-prompt").value = gen.prompts[gen.info.family] || "";
+  }
+  $("#gen-instruction").value = "";
+  $("#gen-count").value = localStorage.getItem("takes.count") || 8;
+  $("#gen-duration").value = gen.info.duration ?? "";
+  bindGenerationFields();
   if (gen.info.kind === "first_audio") paintSoundtrack();
   validateGenerate();
-  if (gen.source) return;
-  const saved = savedPrompts()[$("#gen-shot").value];
-  if (saved) { gen.prompts = { ...saved, ...Object.fromEntries(Object.entries(gen.prompts).filter(([, text]) => text)) };
-    if (!$("#gen-prompt").value) $("#gen-prompt").value = gen.prompts[gen.info?.family] ?? ""; validateGenerate(); }
 };
 $("#picker-close").onclick = () => $("#picker").close();
 $("#picker-file").onchange = event => { const file = event.target.files[0]; event.target.value = ""; if (file) uploadPicked(file); };

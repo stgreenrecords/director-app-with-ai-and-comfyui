@@ -38,9 +38,9 @@ NAMES = {code: name for code, name, _ in LANGUAGES}
 RIGHT_TO_LEFT = {"ar", "ur"}
 
 WEB_FILES = ("takes.html", "takes.js", "generate.js", "assist.js", "plan.js", "studio.js", "setup.js", "story.js", "i18n.js",
-             "onboarding.html", "onboarding.js")
+             "onboarding.html", "onboarding.js", "drafts.js")
 SERVER_FILES = ("main.py", "story.py", "pipeline.py", "plans.py", "assets.py", "takes.py", "director.py", "projects.py",
-                "assistant.py", "native_bridge.py", "images.py", "compose.py", "language.py", "onboarding.py")
+                "assistant.py", "native_bridge.py", "images.py", "compose.py", "language.py", "onboarding.py", "drafts.py")
 # Functions whose texts are requests to the assistant or files on disk, never shown in the page.
 NOT_SHOWN = {"challenge_request", "review_request", "proposal_request", "stitch_context", "_rules", "material", "render",
              "write_request", "prompt_request", "fit_request", "review_request", "verify_request", "_skill_block",
@@ -418,7 +418,7 @@ class Content:
         story = self._load(path)
         if not isinstance(story, dict):
             return
-        self._each(story, ("idea", "logline", "length", "genre", "script"))
+        self._each(story, ("idea", "logline", "length", "genre", "script", "script_instruction", "split_instruction"))
         for row in story.get("shots") or []:
             self._each(row, STORY_ROW)
         for finding in story.get("findings") or []:

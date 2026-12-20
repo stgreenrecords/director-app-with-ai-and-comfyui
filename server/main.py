@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 import sys
+import tempfile
 import webbrowser
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -24,7 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import uvicorn  # noqa: E402
 from fastapi import Body, FastAPI, HTTPException  # noqa: E402
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse  # noqa: E402
+from starlette.background import BackgroundTask  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -50,6 +52,8 @@ import onboarding as onboarding_module  # noqa: E402
 import story as story_module  # noqa: E402
 import soundtrack  # noqa: E402
 from story import StoryBoard  # noqa: E402
+from drafts import Drafts  # noqa: E402
+from export_project import build_export  # noqa: E402
 import takes as takes_module  # noqa: E402
 from takes import TakeInbox  # noqa: E402
 from workflows import ROLES, ROLE_LABELS, BlockedError, WorkflowLibrary  # noqa: E402
@@ -108,6 +112,9 @@ class Workspace:
         self.pipeline = Pipeline(cfg, DIRECTOR.comfy, project.get("workflows"), project.get("image_output"))
         self.studio.pipeline = self.pipeline
         self.story = StoryBoard(cfg, self.inbox)
+        self.drafts = Drafts(data / "drafts.sqlite3")
+        self.export_lock = asyncio.Lock()
+        self.downloads = {}
         self.setups = ShotSetups(self.plans)
         self.queue_lock = asyncio.Lock()
         self.queue_operations = JsonFile(data / "queue-operations.json", {})
@@ -482,6 +489,50 @@ async def _open_project(change):
 @app.get("/api/projects")
 async def projects_list():
     return {"current": PROJECTS.current()["id"], "projects": [_project_card(p) for p in PROJECTS.list()]}
+
+
+@app.post("/api/export")
+async def project_export():
+    """Prepare a ZIP on disk. A native download keeps large video archives out of browser memory."""
+    current = workspace()
+    if current.export_lock.locked():
+        _err(ValueError("An export is already running for this project."), 409)
+    async with current.export_lock:
+        archive = tempfile.TemporaryFile(suffix=".zip")
+        try:
+            totals = await asyncio.to_thread(build_export, current, archive)
+            size = archive.tell()
+            archive.seek(0)
+        except (OSError, ValueError, KeyError) as error:
+            archive.close()
+            _err(ValueError(f"Could not export this project. {error}"), 409)
+        except BaseException:
+            archive.close()
+            raise
+        token = secrets.token_urlsafe(24)
+        current.downloads[token] = archive
+
+        def expire():
+            unused = current.downloads.pop(token, None)
+            if unused:
+                unused.close()
+
+        asyncio.get_running_loop().call_later(600, expire)
+        return {"download": f"/api/export/{token}", "bytes": size, **totals}
+
+
+@app.get("/api/export/{token}")
+async def project_download(token: str):
+    current = workspace()
+    archive = current.downloads.pop(token, None)
+    if archive is None:
+        _err(ValueError("This download expired. Export the project again."), 404)
+    name = re.sub(r"[^a-zA-Z0-9_-]", "_", current.project["id"])
+    size = os.fstat(archive.fileno()).st_size
+    return StreamingResponse(iter(lambda: archive.read(1024 * 1024), b""), media_type="application/zip",
+                             background=BackgroundTask(archive.close),
+                             headers={"Content-Disposition": f'attachment; filename="Director-{name}.zip"',
+                                      "Content-Length": str(size), "Cache-Control": "no-store"})
 
 
 @app.post("/api/projects")
@@ -892,6 +943,47 @@ async def sequence_update(shot_id: str, body: dict = Body(...)):
 
 
 # ---------------------------------------------------------------------- story: idea, script, shot split
+@app.get("/api/drafts")
+async def form_drafts():
+    return workspace().drafts.fields()
+
+
+@app.post("/api/drafts")
+def edit_draft(body: dict = Body(...)):
+    try:
+        workspace().drafts.edit(body)
+        return {"ok": True}
+    except ValueError as e:
+        _err(e)
+
+
+@app.get("/api/story/scripts")
+async def script_history():
+    return workspace().drafts.view()
+
+
+@app.post("/api/story/scripts/{action}")
+async def script_action(action: str, body: dict = Body(...)):
+    current = workspace()
+    number = body.get("version")
+    try:
+        if action == "review":
+            return await current.drafts.generate(current.story, ASSISTANT, body, review=True)
+        if action == "import":
+            return current.drafts.import_script(current.story, body)
+        if action == "select":
+            return current.drafts.select(number)
+        if action == "use":
+            version = current.drafts.version(number)
+            if current.drafts.busy or not version["selected"]:
+                raise ValueError("Reopen the saved draft before applying it.")
+            current.story.use_script(number, version["answer"]["script"], body.get("expected"))
+            return current.drafts.select(None)
+        _err(ValueError("Unknown script action."), 404)
+    except (ValueError, FileNotFoundError, AssistantError) as e:
+        _err(e, 409)
+
+
 @app.get("/api/story")
 async def story_get():
     return STORY.load()
@@ -918,6 +1010,7 @@ async def story_challenge(body: dict = Body(...)):
         schema = {"split": story_module.SPLIT_CHALLENGE_SCHEMA, "review": story_module.REVIEW_SCHEMA}.get(
             stage, story_module.CHALLENGE_SCHEMA)
         result = await asyncio.to_thread(ASSISTANT.run, provider, request, [], schema, 900)
+        current.drafts.remember_story_request(stage, request, result)
     except AssistantError as e:
         _err(e, 409)
     try:
@@ -938,17 +1031,22 @@ async def story_finding(body: dict = Body(...)):
 
 @app.post("/api/story/propose")
 async def story_propose(body: dict = Body(...)):
-    """A logline, a script draft or a shot split proposed by the assistant. Nothing is saved; the page shows it."""
+    """Keep script attempts in the project archive, separate from the director's working script."""
     import asyncio
     provider, kind = body.get("provider"), str(body.get("kind"))
     if provider not in PROVIDERS:
         _err(ValueError("Choose Codex or Claude Code"))
     try:
-        request = STORY.proposal_request(kind, str(body.get("instruction") or ""))
-    except (ValueError, FileNotFoundError) as e:
+        if kind == "script":
+            current = workspace()
+            return await current.drafts.generate(current.story, ASSISTANT, body)
+        current = workspace()
+        request = current.story.proposal_request(kind, str(body.get("instruction") or ""))
+    except (ValueError, FileNotFoundError, AssistantError) as e:
         _err(e, 409)
     try:
         result = await asyncio.to_thread(ASSISTANT.run, provider, request, [], story_module.PROPOSAL_SCHEMAS[kind], 900)
+        current.drafts.remember_story_request(kind, request, result)
     except AssistantError as e:
         _err(e, 409)
     return {"kind": kind, "provider": PROVIDERS.get(result["provider"], result["provider"]), **result["data"]}
@@ -1061,15 +1159,17 @@ async def assets_write(body: dict = Body(...)):
         _gone(e)
     except (BlockedError, FileNotFoundError) as e:
         _err(e, 409)
+    guidance = _image_guidance()
     request = STUDIO.write_request(need["title"], need["kind"], need["why"], str(body.get("current") or need["prompt"]),
-                                   captions, plan_text, str(body.get("instruction") or ""))
+                                   captions, plan_text, str(body.get("instruction") or ""), guidance)
     try:
         result = await asyncio.to_thread(ASSISTANT.run, provider, request, files, prompting.PROMPT_SCHEMA)
     except AssistantError as e:
         _err(e, 409)
     data = result["data"]
     return {"prompt": str(data.get("prompt") or "").strip(), "notes": data.get("notes") or [],
-            "questions": data.get("questions") or [], "provider": result["provider"]}
+            "questions": data.get("questions") or [], "provider": result["provider"],
+            "guidance": [entry["file"] for entry in guidance]}
 
 
 @app.get("/api/sequence/{shot_id}/assets")
@@ -1358,6 +1458,12 @@ def _guidance(family: str) -> list[dict]:
     cfg = workspace().cfg
     return prompting.load_guidance(cfg["project_root"], family, cfg.get("assistant_guidance"),
                                    shared_root=APP_DIR)
+
+
+def _image_guidance() -> list[dict]:
+    """The still-image skill, sent with every request for an image prompt (a project's own copy comes first)."""
+    cfg = workspace().cfg
+    return prompting.load_image_guidance(cfg["project_root"], cfg.get("assistant_guidance"), shared_root=APP_DIR)
 
 
 @app.get("/api/assistant")
@@ -1762,8 +1868,7 @@ async def review_file(rel: str):
 def _page(file: str, assets):
     # cache-bust static assets so a browser never keeps an outdated script or stylesheet after an update
     html = (WEB / file).read_text(encoding="utf-8")
-    if file == "takes.html":
-        html = html.replace("<head>", f'<head>\n<meta name="director-project" content="{escape(workspace().project["id"])}">', 1)
+    html = html.replace("<head>", f'<head>\n<meta name="director-project" content="{escape(workspace().project["id"])}">', 1)
     for name in assets:
         v = int((WEB / name).stat().st_mtime)
         html = html.replace(f"/static/{name}", f"/static/{name}?v={v}")
@@ -1772,10 +1877,10 @@ def _page(file: str, assets):
     return response
 
 
-STUDIO_ASSETS = ("style.css", "takes.css", "takes.js", "generate.js", "assist.js", "plan.js", "studio.js", "setup.js", "story.js", "i18n.js")
+STUDIO_ASSETS = ("style.css", "takes.css", "drafts.js", "takes.js", "generate.js", "assist.js", "plan.js", "studio.js", "setup.js", "story.js", "i18n.js")
 
 
-ONBOARD_ASSETS = ("style.css", "takes.css", "onboarding.js", "i18n.js")
+ONBOARD_ASSETS = ("style.css", "takes.css", "drafts.js", "onboarding.js", "i18n.js")
 
 
 @app.get("/")

@@ -42,6 +42,23 @@ class GuidanceTests(unittest.TestCase):
         self.assertTrue(ltx[0]["text"].startswith("# House rules"))
         self.assertEqual(ltx[1]["file"], "skills/video-prompting/references/ltx.md")   # the rest still from Director
 
+    def test_director_ships_guidance_for_still_image_prompts(self):
+        shipped = prompting.load_image_guidance(self.root, shared_root=APP)
+        self.assertEqual([e["file"] for e in shipped], ["skills/still-prompt-composition/SKILL.md",
+                                                        "skills/still-prompt-composition/references/decisions.md"])
+        self.assertFalse(shipped[0]["text"].startswith("---"))           # front matter removed
+        self.assertNotIn(prompting.IMAGE, prompting.DEFAULT_GUIDANCE)    # not offered as a video model
+        own = self.root / ".agents/skills/still-prompt-composition/SKILL.md"
+        own.parent.mkdir(parents=True)
+        own.write_text("---\nname: still-prompt-composition\n---\n# House picture rules", encoding="utf-8")
+        mine = prompting.load_image_guidance(self.root, {"LTX": ["RULES.md"]}, shared_root=APP)
+        self.assertEqual((mine[0]["file"], mine[0]["text"]),
+                         (".agents/skills/still-prompt-composition/SKILL.md", "# House picture rules"))
+        self.assertEqual(mine[1]["file"], "skills/still-prompt-composition/references/decisions.md")
+        (self.root / "PICTURES.md").write_text("Project picture rules.", encoding="utf-8")
+        chosen = prompting.load_image_guidance(self.root, {"Image": ["PICTURES.md"]}, shared_root=APP)
+        self.assertEqual([e["file"] for e in chosen], ["PICTURES.md"])
+
 
 class RequestTests(unittest.TestCase):
     def test_prompt_request_carries_images_draft_other_model_and_guidance(self):
@@ -110,6 +127,39 @@ class AssistantTests(unittest.TestCase):
                 self.assertNotIn("--model", command)
                 self.assertNotIn("--effort", command)
                 self.assertFalse(any(arg.startswith("model_reasoning_effort=") for arg in command))
+
+    def test_image_prompt_guidance_reaches_both_assistants(self):
+        """The assistants run in an empty folder, so the still-image skill has to travel inside the request."""
+        import assets
+
+        class Studio:
+            cfg = {}
+
+        sent = {}
+
+        def respond(command, **kwargs):
+            sent[command[0]] = kwargs["input"].decode("utf-8")
+            if command[0] == "claude":
+                return assistant.subprocess.CompletedProcess(command, 0, stdout=b'{"structured_output": {"ok": true}}')
+            Path(command[command.index("--output-last-message") + 1]).write_text('{"ok": true}', encoding="utf-8")
+            return assistant.subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as project:
+            guidance = prompting.load_image_guidance(project, shared_root=APP)
+        request = assets.AssetStudio.write_request(Studio(), "First frame", "frame", "LTX runs from this frame.",
+                                                   "A still.", [], "## Camera\n- Size: Medium", "", guidance)
+        helper = assistant.Assistant({})
+        helper._paths = {"codex": "codex", "claude": "claude"}
+        with patch.object(assistant.subprocess, "run", side_effect=respond):
+            for provider in helper._paths:
+                helper.run(provider, request, [], prompting.PROMPT_SCHEMA)
+        for provider in ("codex", "claude"):
+            with self.subTest(provider=provider):
+                self.assertIn("== Image guidance ==", sent[provider])
+                self.assertIn("### skills/still-prompt-composition/SKILL.md", sent[provider])
+                self.assertIn(guidance[0]["text"][:200], sent[provider])
+                self.assertIn(guidance[1]["text"][:200], sent[provider])
+        self.assertEqual(sent["codex"], sent["claude"])     # no images attached: both get the identical request
 
     def test_saving_assistant_settings_preserves_other_provider_and_allows_reset(self):
         with tempfile.TemporaryDirectory() as folder:

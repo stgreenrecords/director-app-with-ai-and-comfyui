@@ -71,6 +71,7 @@ async function newProject() {
   if (!answer) { paintHealth(); return; }
   let project;
   try { project = await api("/api/projects", answer); } catch (error) { toast(error.message, "err"); paintHealth(); return; }
+  answer.clearDrafts();
   localStorage.setItem("studio.view", "setup");
   localStorage.removeItem("takes.shot");
   location.assign(projectPath(location.pathname, project.id));
@@ -85,6 +86,7 @@ async function editProject(project) {
     okLabel: "Save" });
   if (!answer) return;
   try { await api(`/api/projects/${project.id}`, answer); } catch (error) { toast(error.message, "err"); return; }
+  answer.clearDrafts();
   setup.print = "";
   await pollHealth();
 }
@@ -154,17 +156,20 @@ function assistantSetupRow(provider, prefs) {
       ],
     });
     if (!answer) return;
+    let clearCustom;
     if (answer.model === "__custom__") {
       const custom = await ask({title: `Enter a model ID for ${provider.label}`, okLabel: "Save settings",
         fields: [{id: "model", label: "Model ID", required: true, value: prefs.model}],
       });
       if (!custom) return;
       answer.model = custom.model;
+      clearCustom = custom.clearDrafts;
     }
     edit.disabled = true;
     try {
       const saved = await api(`/api/setup/assistants/${provider.id}`, answer);
       Object.assign(prefs, saved);
+      clearCustom?.();
       if (setup.data) setup.data.assistant_settings[provider.id] = saved;
       model.textContent = saved.model || "CLI default";
       effort.textContent = saved.reasoning_effort || "CLI default";
@@ -209,7 +214,7 @@ function paintSetup(data, holder) {
     localStorage.removeItem("takes.shot");
     location.assign(projectPath(location.pathname, result.current));
   };
-  card.firstChild.append(el("span", "grow"), edit, fresh, drop);
+  card.firstChild.append(el("span", "grow"), exportButton(), edit, fresh, drop);
   const facts = el("dl", "setup-facts");
   const fact = (name, value) => { facts.append(el("dt", "", name), el("dd", "", value || "not set")); };
   fact("Name", project.name);

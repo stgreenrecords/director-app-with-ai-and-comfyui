@@ -15,6 +15,10 @@ async function openPlan(shotId) {
   if (view !== plan.view) return;
   plan.data = data;
   plan.shot = shotId;
+  for (const topic of plan.bank.topics) for (const question of topic.questions) {
+    const draft = drafts.get("plan", shotId, question.id);
+    if (draft !== undefined) { answerOf(question.id).text = draft; queueSave(); }
+  }
   plan.page = plan.bank.topics.find(topic => { const p = plan.data.progress[topic.id]; return p && p.answered < p.of; })?.id || "dependencies";
   $("#plan").hidden = false;
   renderPlan();
@@ -34,8 +38,10 @@ async function flushPlan() {
   plan.timer = null;
   if (!plan.shot) return;
   const view = plan.view;
+  const clear = drafts.checkpoint(document.querySelectorAll("#plan-page textarea"));
   try {
     const saved = await api(`/api/sequence/${plan.shot}/plan`, { answers: plan.data.answers, model: plan.data.model || "" });
+    clear();
     if (view !== plan.view) return;
     Object.assign(plan.data, { dependencies: saved.dependencies, suggestion: saved.suggestion, progress: saved.progress,
       status: saved.status, plan_md: saved.plan_md });
@@ -143,6 +149,7 @@ function questionBlock(question) {
   text.rows = question.type === "text" ? 3 : 1;
   text.placeholder = question.type === "text" ? "Your answer" : "Details, or your own answer";
   text.value = answer.text || "";
+  drafts.bind(text, "plan", plan.shot, question.id);
   text.oninput = () => { answer.text = text.value; queueSave(); };
   block.append(text);
   return block;

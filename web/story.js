@@ -3,7 +3,8 @@
    Uses the helpers from takes.js, providerLabel() from assist.js and go()/render() from studio.js. */
 "use strict";
 
-const story = { data: null, timer: null, busy: "", proposal: {}, addRow: false, dirty: false };
+const story = { data: null, timer: null, busy: "", proposal: {}, addRow: false, dirty: false,
+  history: {versions: []}, writing: Promise.resolve(), revision: 0 };
 const FORMATS = ["Trailer", "Teaser", "Short film", "Single scene", "Music video", "Commercial", "Feature film", "Series episode", "Other"];
 const STORY_STEPS = [["idea", "Idea"], ["idea_challenge", "Challenge"], ["script", "Script"], ["split", "Shot split"], ["split_challenge", "Challenge"], ["review", "Review"], ["apply", "Shots"]];
 const STAGE_WORDS = { idea: "the idea", split: "the shot split", review: "the whole plan" };
@@ -18,13 +19,20 @@ function renderStoryView(main) {
 }
 
 async function loadStory() {
-  try { story.data = await api("/api/story"); } catch (error) { toast(error.message, "err"); return; }
-  if (story.addRow) { story.addRow = false; story.data.shots.push(blankRow()); story.dirty = true; }
+  await story.writing;
+  try { [story.data, story.history] = await Promise.all([api("/api/story"), api("/api/story/scripts")]); }
+  catch (error) { toast(error.message, "err"); return; }
+  if (story.addRow) { story.addRow = false; await appendStoryRow(); }
   paintStory();
   if (story.dirty) queueStorySave();
 }
 
 function blankRow() { return { id: "new" + Math.random().toString(16).slice(2, 10), title: "", action: "", purpose: "", seconds: null, framing: "", join: "", shot_id: null }; }
+async function appendStoryRow() {
+  // Get the permanent row ID before binding the first edit, even on an immediate reload.
+  try { story.data = await api("/api/story", {shots: [...story.data.shots, blankRow()]}); }
+  catch (error) { toast(error.message, "err"); }
+}
 const JOIN_TEXT = { ok: "Joins cleanly", risk: "May show", conflict: "Does not join" };
 
 // ---------------------------------------------------------------- saving
@@ -35,6 +43,8 @@ function collectStory() {
   return {
     idea: value("#st-idea"), logline: value("#st-logline"), format: value("#st-format"), length: value("#st-length"),
     genre: value("#st-genre"), script: value("#st-script"),
+    script_instruction: value("#st-script-ask"), split_instruction: value("#st-split-ask"),
+    finding_notes: Object.fromEntries([...holder.querySelectorAll(".st-note")].map(node => [node.dataset.finding, node.value])),
     shots: [...holder.querySelectorAll(".st-row")].map(row => ({ id: row.dataset.id, title: $(".st-title", row).value,
       action: $(".st-action", row).value, purpose: $(".st-purpose", row).value, seconds: $(".st-seconds", row).value,
       framing: $(".st-framing", row).value, join: $(".st-join", row).value })),
@@ -43,6 +53,7 @@ function collectStory() {
 }
 
 function queueStorySave() {
+  story.revision++;
   story.dirty = true;
   clearTimeout(story.timer);
   story.timer = setTimeout(saveStory, 900);
@@ -50,40 +61,53 @@ function queueStorySave() {
   if (mark) mark.textContent = "Saving…";
 }
 
-async function saveStory(extra) {
+function saveStory(extra) {
   clearTimeout(story.timer);
   const body = { ...(collectStory() || {}), ...(extra || {}) };
   if (!Object.keys(body).length) return story.data;
-  try { story.data = await api("/api/story", body); story.dirty = false; }
-  catch (error) { toast(error.message, "err"); return story.data; }
-  // new rows got their permanent ids: keep the page's rows in step without redrawing what is being typed
-  const rows = [...document.querySelectorAll("#main .story .st-row")];
-  rows.forEach((row, index) => { if (story.data.shots[index]) row.dataset.id = story.data.shots[index].id; });
-  paintStoryStatus();
-  return story.data;
+  const revision = story.revision;
+  const clear = drafts.checkpoint(document.querySelectorAll(".story input, .story textarea, #st-format"));
+  story.writing = story.writing.then(async () => {
+    try {
+      story.data = await api("/api/story", body);
+      clear();
+      story.dirty = revision !== story.revision;
+      paintStoryStatus();
+      return story.data;
+    } catch (error) {
+      story.dirty = true;
+      if ($("#st-saved")) $("#st-saved").textContent = "Not saved";
+      toast(error.message, "err");
+      return null;
+    }
+  });
+  return story.writing;
 }
 
 function flushStory() {
   if (!story.dirty) return;
-  clearTimeout(story.timer);
-  const body = collectStory();
-  story.dirty = false;
-  if (body) fetch("/api/story", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+  saveStory();
 }
 window.addEventListener("beforeunload", flushStory);
 
 // ---------------------------------------------------------------- the assistant
 async function withAssistant(key, text, call) {
   if (story.busy) { toast("The assistant is still working on the previous request"); return; }
-  await saveStory();
   story.busy = key;
   story.busyText = text;
+  if (!await saveStory()) { story.busy = ""; return; }
   paintStory();
   let result = null;
-  try { result = await call(); } catch (error) { toast(error.message, "err"); }
+  try {
+    result = await call();
+    if (result?.kind === "script") story.history = await api("/api/story/scripts");
+  } catch (error) { toast(error.message, "err"); }
   story.busy = "";
   if (!$("#main .story")) { return result; }  // the director went elsewhere; the result is saved on the server
-  await saveStory();        // keeps what was typed while waiting, and brings the server's new state
+  if (story.dirty) await saveStory();
+  else if (key.startsWith("challenge:")) {
+    try { story.data = await api("/api/story"); } catch (error) { toast(error.message, "err"); }
+  }
   paintStory();
   return result;
 }
@@ -99,7 +123,127 @@ async function propose(kind, instruction) {
   const words = { logline: "is writing loglines", script: "is working on the script", split: "is splitting the script into shots" }[kind];
   const result = await withAssistant(`propose:${kind}`, `${providerLabel()} ${words}. This takes two to five minutes; nothing is changed until you accept it.`,
     () => api("/api/story/propose", { kind, instruction: instruction || "", provider: $("#assistant").value }));
-  if (result) { story.proposal[kind] = result; paintStory(); }
+  if (result && kind !== "script") { story.proposal[kind] = result; paintStory(); }
+}
+
+function modelLabel(profile) {
+  const provider = profile.provider === "codex" ? "Codex" : "Claude Code";
+  const model = {"claude-fable-5-2": "Fable 5.2", "gpt-6.3-astra": "GPT-6.3 Astra",
+    "gpt-6.2-astra": "GPT-6.2 Astra", "gpt-6-astra": "GPT-6 Astra"};
+  return [provider, model[profile.model] || profile.model || "CLI default",
+    profile.effort || profile.reasoning_effort].filter(Boolean).join(" · ");
+}
+
+function versionLabel(version) {
+  return `v${version.id} · ${modelLabel(version)}`;
+}
+
+async function chooseScript(version, action = "select") {
+  if (story.busy) return;
+  story.busy = "select";
+  const editor = $("#st-script");
+  editor.readOnly = true;
+  try {
+    if (!await saveStory()) return;
+    story.history = await api("/api/story/scripts/" + action, {version, expected: story.data.script});
+    if (action === "use") story.data = await api("/api/story");
+  } catch (error) { toast(error.message, "err"); }
+  finally { story.busy = ""; editor.readOnly = false; paintStory(); }
+}
+
+async function importScript() {
+  const answer = await ask({title: "Import an earlier assistant draft",
+    text: "Earlier versions of Director did not save the original request. This uses the current idea, answers, instruction and skills for future reviews.",
+    fields: [{id: "provider", label: "Original assistant", options: [{value: "codex", label: "Codex"}, {value: "claude", label: "Claude Code"}], value: $("#assistant").value || "codex", required: true},
+      {id: "script", label: "Earlier script", multiline: true, required: true, value: $("#st-script").value}],
+    okLabel: "Save as a version"});
+  if (!answer || !await saveStory()) return;
+  try {
+    story.history = await api("/api/story/scripts/import", {...answer, instruction: story.data.script_instruction});
+    answer.clearDrafts();
+    paintStory();
+  } catch (error) { toast(error.message, "err"); }
+}
+
+function codexReviewerMenu(ids, defaultId) {
+  const model = el("select");
+  // A running server from before the update may still advertise the invalid ID.
+  const available = ids.filter(id => id !== "gpt-5.3-astra");
+  for (const id of available) model.append(new Option(id, id));
+  const fallback = available.includes(defaultId) ? defaultId : available[0];
+  model.value = fallback;
+  drafts.bind(model, "script-review", "codex-model");
+  if (!model.value && fallback) {
+    model.value = fallback;
+    drafts.save(model);
+  }
+  return model;
+}
+
+function scriptHistory(script, data) {
+  const {proposal, versions, reviewers, busy} = story.history;
+  const applied = versions.find(item => item.id === data.script_version);
+  const source = proposal || applied;
+  if (applied) {
+    const origin = el("div", "hint", `Working script based on ${versionLabel(applied)}`);
+    script.insertBefore(origin, $("#st-script"));
+  }
+  if (versions.length) {
+    const row = el("div", "st-line");
+    const list = el("select");
+    list.id = "script-versions";
+    list.append(new Option("Working script", ""));
+    for (const version of versions) {
+      const parent = version.parent ? ` ← v${version.parent}` : "";
+      list.append(new Option(`${versionLabel(version)}${parent} · ${version.created.replace("T", " ")}`, version.id));
+    }
+    list.value = proposal?.id || "";
+    list.disabled = Boolean(story.busy || busy);
+    list.onchange = () => chooseScript(Number(list.value) || null);
+    row.append(field("Script history", list, "grow"));
+    if (source) {
+      const provider = source.provider === "codex" ? "claude" : "codex";
+      const profile = {provider, ...reviewers[provider]};
+      const next = el("p", "hint");
+      if (provider === "codex") {
+        const model = codexReviewerMenu(story.history.codex_models, profile.model);
+        model.disabled = Boolean(story.busy || busy);
+        model.onchange = () => {
+          profile.model = model.value;
+          next.textContent = `Next reviewer · ${modelLabel(profile)}`;
+        };
+        profile.model = model.value;
+        row.append(field("Codex reviewer", model));
+      }
+      next.textContent = `Next reviewer · ${modelLabel(profile)}`;
+      const review = assistantButton("Review with the other model", "review:script", () =>
+        withAssistant("review:script", `${modelLabel(profile)} is reviewing v${source.id} and writing a new version.`,
+          () => api("/api/story/scripts/review", {version: source.id, main: !proposal,
+            codex_model: provider === "codex" ? profile.model : undefined,
+            script: proposal ? undefined : story.data.script})), "btn btn-gen");
+      review.id = "script-review";
+      review.disabled ||= Boolean(busy) || !profile.model;
+      row.append(review);
+      script.append(row, next,
+        el("p", "hint", "The reviewer receives the original brief, the same skills and the selected script. The revised draft is saved as a new version."));
+    } else script.append(row);
+  }
+  const line = busyLine("review:script");
+  if (line) script.append(line);
+  if (busy && !story.busy) {
+    script.append(el("p", "hint", `${modelLabel(busy)} is working on the script. The draft will appear here when it finishes.`));
+    clearTimeout(story.poll);
+    story.poll = setTimeout(refreshHistory, 2500);
+  }
+}
+
+async function refreshHistory() {
+  if (!$("#main .story") || story.busy) return;
+  try {
+    story.history = await api("/api/story/scripts");
+    if (story.history.busy) story.poll = setTimeout(refreshHistory, 2500);
+    else paintStory();
+  } catch (error) { toast(error.message, "err"); }
 }
 
 // ---------------------------------------------------------------- painting
@@ -169,7 +313,7 @@ function input(id, value, placeholder, tag = "input") {
 
 function assistantButton(label, key, fn, cls = "btn") {
   const button = el("button", cls, story.busy === key ? "Working…" : label);
-  button.disabled = Boolean(story.busy);
+  button.disabled = Boolean(story.busy || story.history.busy);
   button.onclick = fn;
   return button;
 }
@@ -189,7 +333,7 @@ function paintStory() {
   holder.replaceChildren();
 
   const head = el("div", "shot-head");
-  head.append(el("h2", "", "Story"), el("span", "grow"), Object.assign(el("span", "hint"), { id: "st-saved", textContent: "Saved" }));
+  head.append(el("h2", "", "Story"), el("span", "grow"), Object.assign(el("span", "hint"), { id: "st-saved", textContent: "Saved" }), exportButton());
   holder.append(head, el("p", "hint", "The idea, the script and how it is split into shots. You write and decide; the assistant challenges the idea and the split against screenwriting practice and proposes text you can take or leave. Shots are created in the sequence from here."));
   const steps = el("div", "ws-steps st-steps");
   steps.id = "st-steps";
@@ -257,32 +401,33 @@ function paintStory() {
   const script = section("script", "3 · Script", own ? "Paste or write it. One short paragraph per thing we see." : "Write it, or let the assistant draft it from the idea.");
   script.append(Object.assign(input("st-script", data.script, "What is seen and heard, in order, in present tense.", "textarea"), { rows: 16, className: "st-script" }));
   const scriptTools = el("div", "st-line");
-  const scriptAsk = input("st-script-ask", "", own ? "Optional: what to tidy" : "Optional: what the draft should do or change");
-  scriptAsk.oninput = null;
-  scriptTools.append(field(own ? "Instruction for the assistant" : "Instruction for the assistant", scriptAsk, "grow"),
+  const scriptAsk = input("st-script-ask", data.script_instruction, own ? "Optional: what to tidy" : "Optional: what the draft should do or change");
+  scriptTools.append(field("Instruction for the assistant", scriptAsk, "grow"),
     assistantButton(own ? (data.script.trim() ? "Tidy the text" : "Draft from the idea") : (data.script.trim() ? "Revise with the assistant" : "Draft with the assistant"), "propose:script", () => propose("script", $("#st-script-ask").value), "btn btn-ghost"));
   script.append(scriptTools);
+  if (!story.history.proposal && !data.script_version) {
+    scriptTools.append(assistantButton("Import earlier draft", "import:script", importScript, "btn btn-ghost"));
+  }
   const busyScript = busyLine("propose:script");
   if (busyScript) script.append(busyScript);
-  if (story.proposal.script) {
-    const proposal = story.proposal.script, box = el("div", "suggestion");
-    box.append(el("strong", "", `Script proposed by ${proposal.provider}`), el("pre", "st-pre", proposal.script));
+  scriptHistory(script, data);
+  if (story.history.proposal) {
+    const proposal = story.history.proposal, box = el("div", "suggestion");
+    box.append(el("strong", "", `Script proposed by ${versionLabel(proposal)}`), el("pre", "st-pre", proposal.script));
     noteList(box, "Notes", proposal.notes);
     noteList(box, "Questions for you", proposal.questions);
     const row = el("div", "row");
     const use = el("button", "btn btn-gen", data.script.trim() ? "Replace my script with this" : "Use this script");
     use.onclick = async () => {
-      if (data.script.trim()) {
+      if ($("#st-script").value.trim()) {
         const sure = await ask({ title: "Replace the script?", text: "Your current script text is replaced by the proposal. The shot split is not touched.", okLabel: "Replace", danger: true });
         if (!sure) return;
       }
-      $("#st-script").value = proposal.script;
-      delete story.proposal.script;
-      await saveStory();
-      paintStory();
+      await chooseScript(proposal.id, "use");
     };
-    const drop = el("button", "btn btn-ghost", "Discard");
-    drop.onclick = () => { delete story.proposal.script; paintStory(); };
+    const drop = el("button", "btn btn-ghost", "Close draft");
+    use.disabled = drop.disabled = Boolean(story.busy || story.history.busy);
+    drop.onclick = () => chooseScript(null);
     row.append(use, drop);
     box.append(row);
     script.append(box);
@@ -300,9 +445,13 @@ function paintStory() {
   split.append(rows);
   const splitTools = el("div", "st-line");
   const add = el("button", "btn", "+ Add shot");
-  add.onclick = async () => { await saveStory(); story.data.shots.push(blankRow()); story.dirty = true; paintStory(); queueStorySave(); document.querySelector(".st-row:last-child .st-title")?.focus(); };
-  const splitAsk = input("st-split-ask", "", "Optional: for example, keep it under 12 shots");
-  splitAsk.oninput = null;
+  add.onclick = async () => {
+    if (!await saveStory()) return;
+    await appendStoryRow();
+    paintStory();
+    document.querySelector(".st-row:last-child .st-title")?.focus();
+  };
+  const splitAsk = input("st-split-ask", data.split_instruction, "Optional: for example, keep it under 12 shots");
   splitTools.append(add, field("Instruction for the assistant", splitAsk, "grow"),
     assistantButton(own ? "Cut my script into shot rows" : "Propose a split", "propose:split", () => propose("split", $("#st-split-ask").value), "btn btn-ghost"));
   split.append(splitTools);
@@ -331,6 +480,12 @@ function paintStory() {
   apply.append(button, why, el("p", "hint", `The story is also kept as a file you can read: ${data.folder}\\story.md. The assistant works from: ${data.skill.length ? data.skill.join(", ") : "the planning-script skill is missing"}.`));
   holder.append(apply);
 
+  for (const control of holder.querySelectorAll("input, textarea, #st-format")) {
+    const row = control.closest(".st-row");
+    const key = control.id || control.dataset.q || control.dataset.finding || row?.dataset.id;
+    if (key && drafts.bind(control, "story", key, control.className)) queueStorySave();
+  }
+
   paintStoryStatus();
   $("#main").scrollTop = scroll;
   if (active) { const node = document.getElementById(active.id); if (node) { node.focus(); try { node.setSelectionRange(active.at, active.at); } catch { /* not a text field */ } } }
@@ -358,6 +513,10 @@ function shotRow(row, index, count) {
   seconds.min = "0";
   seconds.step = "0.5";
   seconds.title = "Length in seconds";
+  if (story.data.workflow_backed && row.shot_id) {
+    title.readOnly = seconds.readOnly = true;
+    title.title = seconds.title = "The installed workflow sets this value.";
+  }
   const tools = el("span", "st-row-tools");
   const move = async delta => {
     await saveStory();
@@ -547,6 +706,8 @@ function findingCard(finding) {
   if (finding.principle) card.append(el("div", "ff", `Why: ${finding.principle}${finding.source ? ` (${finding.source})` : ""}`));
   if (finding.suggestion) card.append(el("div", "ff", `Suggestion: ${finding.suggestion}`));
   const note = el("input", "st-note");
+  note.dataset.finding = finding.id;
+  note.oninput = queueStorySave;
   note.value = finding.note || "";
   note.placeholder = "Your decision or note (optional)";
   const set = async state => {
@@ -554,7 +715,6 @@ function findingCard(finding) {
     try { story.data = await api("/api/story/finding", { id: finding.id, state, note: note.value }); } catch (error) { toast(error.message, "err"); return; }
     paintStory();
   };
-  note.onchange = () => { if (finding.state !== "open") set(finding.state); };
   const actions = el("div", "fa");
   if (finding.state === "open") {
     const accept = el("button", "btn btn-sm", "Agree, I will change it"), keep = el("button", "btn btn-sm btn-ghost", "Keep as it is");

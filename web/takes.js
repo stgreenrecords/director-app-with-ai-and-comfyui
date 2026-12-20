@@ -29,7 +29,7 @@ function toast(message, kind = "") {
 }
 
 /* The app's own dialog for asking a few fields or a yes/no. Resolves to the field values, or null when cancelled. */
-function ask({ title, text, fields = [], okLabel = "OK", danger = false }) {
+function ask({ title, text, draftKey = title, fields = [], okLabel = "OK", danger = false }) {
   return new Promise(resolve => {
     const dialog = el("dialog", "dlg ask");
     const form = el("form");
@@ -55,6 +55,7 @@ function ask({ title, text, fields = [], okLabel = "OK", danger = false }) {
       }
       input.value = field.value || "";
       input.placeholder = field.placeholder || "";
+      if (!field.options) drafts.bind(input, "dialog", draftKey, field.id);
       inputs[field.id] = input;
       label.append(input);
       form.append(label);
@@ -77,6 +78,7 @@ function ask({ title, text, fields = [], okLabel = "OK", danger = false }) {
       const values = Object.fromEntries(Object.entries(inputs).map(([id, input]) => [id, input.value.trim()]));
       const missing = fields.find(field => field.required && !values[field.id]);
       if (missing) { error.textContent = `${missing.label} is needed.`; error.hidden = false; inputs[missing.id].focus(); return; }
+      Object.defineProperty(values, "clearDrafts", {value: drafts.checkpoint(Object.values(inputs))});
       finish(values);
     };
     Object.values(inputs).forEach(input => { input.oninput = () => { error.hidden = true; }; });
@@ -154,6 +156,9 @@ async function load(quiet) {
   if (quiet && print === state.print) return;  // nothing changed: keep hover previews and scroll as they are
   state.print = print;
   state.data = data;
+  for (const take of allTakes()) {
+    if (drafts.get("pick", take.sha256) === "true") state.picked.add(take.sha256);
+  }
   render();
 }
 
@@ -184,13 +189,13 @@ function renderStatus() {
 
 // ---------------------------------------------------------------- sequence actions
 async function act(path, body, done) {
-  try { const result = await api(path, body); await load(); if (done) done(result); return result; }
+  try { const result = await api(path, body); body.clearDrafts?.(); await load(); if (done) done(result); return result; }
   catch (error) { toast(error.message, "err"); }
 }
 function moveTakes(takes, shotId) {
   if (!takes.length) return;
   act("/api/takes/assign", { takes, shot_id: shotId }, () => {
-    takes.forEach(sha => state.picked.delete(sha));
+    clearPicked(takes);
     const target = sequenceShots().find(view => view.key === shotId);
     toast(shotId ? `${takes.length} take(s) moved to shot ${target?.number} · ${target?.label}` : `${takes.length} take(s) moved back to Unsorted`, "ok");
     render();
@@ -203,7 +208,10 @@ async function newShot(takes = [], suggested = "") {
     fields: [{ id: "name", label: "Name", value: suggested, placeholder: "For example: She hears the footstep", required: true },
       { id: "note", label: "What happens in it (optional)", multiline: true, placeholder: "One or two lines for your own reference" }] });
   if (!answer) return;
-  act("/api/sequence", { name: answer.name, note: answer.note, takes }, shot => { takes.forEach(sha => state.picked.delete(sha)); state.shot = shot.id; localStorage.setItem(projectStorage("takes.shot"), shot.id); render(); });
+  act("/api/sequence", { name: answer.name, note: answer.note, takes }, shot => { answer.clearDrafts(); clearPicked(takes); state.shot = shot.id; localStorage.setItem(projectStorage("takes.shot"), shot.id); render(); });
+}
+function clearPicked(takes) {
+  for (const sha of takes) { state.picked.delete(sha); drafts.clear("pick", sha); }
 }
 function reorderShot(key, delta) {
   const ids = sequenceShots().map(view => view.key);
@@ -381,7 +389,7 @@ function renderShot(shot) {
   const targets = () => state.picked.size ? [...state.picked] : all();
   const hide = el("button", "btn btn-sm btn-ghost", `${hiding ? "Unhide" : "Hide"} ${state.picked.size ? state.picked.size + " ticked" : "all shown"}`);
   hide.title = hiding ? "Bring these takes back" : "Take old experiments out of view. Nothing is deleted; Show → Hidden brings them back.";
-  hide.onclick = () => act("/api/takes/hide", { takes: targets(), hidden: !hiding }, () => { state.picked.clear(); render(); });
+  hide.onclick = () => act("/api/takes/hide", { takes: targets(), hidden: !hiding }, () => { clearPicked(state.picked); render(); });
   head.append(hide);
   main.append(head);
   let shown = 0;
@@ -461,6 +469,7 @@ function card(take) {
   const box = el("input");
   box.type = "checkbox";
   box.checked = state.picked.has(take.sha256);
+  drafts.bind(box, "pick", take.sha256);
   box.onclick = event => event.stopPropagation();
   box.onchange = () => { box.checked ? state.picked.add(take.sha256) : state.picked.delete(take.sha256); render(); };
   pick.onclick = event => event.stopPropagation();
@@ -515,7 +524,7 @@ async function decide(sha, decision, reasons, note) {
   const take = findTake(sha);
   try {
     const updated = await api(`/api/takes/${sha}/decision`, {
-      decision, reasons: reasons ?? take?.reasons ?? [], note: note ?? take?.note ?? "" });
+      decision, reasons: reasons ?? take?.reasons ?? [], note: note ?? drafts.get("review", sha) ?? take?.note ?? "" });
     if (decision === "approved") toast(`Approved · copied to ${updated.approved_path}`, "ok");
     await load(true);
     if (state.current === sha) paintDecision(findTake(sha) || updated);
@@ -612,7 +621,11 @@ function paintDecision(take) {
     };
     return button;
   }));
-  if (document.activeElement !== $("#r-note")) $("#r-note").value = take.note || "";
+  if (document.activeElement !== $("#r-note") || $("#r-note").dataset.take !== take.sha256) {
+    $("#r-note").dataset.take = take.sha256;
+    $("#r-note").value = take.note || "";
+    drafts.bind($("#r-note"), "review", take.sha256);
+  }
 }
 
 function closeReview() { $("#review").hidden = true; player.pause(); player.removeAttribute("src"); player.load(); state.current = null; }
@@ -711,5 +724,8 @@ document.addEventListener("keydown", event => {
 
 // The first draw waits until every script of the page has run: the shell (studio.js and the files after it)
 // replaces render(), and a reply arriving between two script files would otherwise be drawn by the old one.
-document.addEventListener("DOMContentLoaded", () => load());
-setInterval(() => { if ($("#review").hidden && $("#compare").hidden) load(true); }, 6000);
+document.addEventListener("DOMContentLoaded", async () => {
+  await drafts.load();
+  await load();
+  setInterval(() => { if ($("#review").hidden && $("#compare").hidden) load(true); }, 6000);
+});

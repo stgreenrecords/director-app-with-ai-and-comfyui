@@ -120,7 +120,7 @@ async function checkMany(takes) {
 
 $("#assistant").onchange = () => { localStorage.setItem("takes.assistant", $("#assistant").value); paintAssist(); };
 $("#gen-assist").onclick = writePrompt;
-$("#gen-sug-use").onclick = () => { $("#gen-prompt").value = $("#gen-sug-text").textContent; $("#gen-suggestion").hidden = true; validateGenerate(); rememberPrompt(); };
+$("#gen-sug-use").onclick = () => { $("#gen-prompt").value = $("#gen-sug-text").textContent; drafts.save($("#gen-prompt")); $("#gen-suggestion").hidden = true; validateGenerate(); rememberPrompt(); };
 $("#gen-sug-drop").onclick = () => { $("#gen-suggestion").hidden = true; };
 $("#r-fit").onclick = checkOne;
 loadAssistant();

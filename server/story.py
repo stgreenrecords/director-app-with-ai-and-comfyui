@@ -117,10 +117,14 @@ class StoryBoard:
         self.file = self.dir / "story.json"
 
     # ------------------------------------------------------------------ read and write
-    def _raw(self) -> dict:
+    def _raw(self, *, strict=False) -> dict:
         try:
             story = json.loads(self.file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            story = {}
         except (OSError, ValueError):
+            if strict:
+                raise
             story = {}
         for key in FIELDS:
             story.setdefault(key, "")
@@ -279,9 +283,23 @@ class StoryBoard:
     # ------------------------------------------------------------------ the director's edits
     def save(self, body: dict) -> dict:
         story = self._raw()
+        if not story.get("idea") and not story.get("initial_idea") and "idea" in body:
+            # Keep the first non-empty saved draft even for projects developed without an assistant.
+            if idea := clean(body["idea"], 20_000):
+                story["initial_idea"] = idea
         for key in FIELDS:
             if key in body:
                 story[key] = clean(body[key], 200_000 if key == "script" else 20_000)
+        if not story["script"]:
+            story.pop("script_version", None)
+        for key in ("script_instruction", "split_instruction"):
+            if key in body:
+                story[key] = str(body[key] or "")[:20_000]
+        notes = body.get("finding_notes")
+        if isinstance(notes, dict):
+            for finding in story["findings"]:
+                if finding["id"] in notes:
+                    finding["note"] = clean(notes[finding["id"]], 4000)
         if body.get("mode") in MODES:
             story["mode"] = body["mode"]
         if isinstance(body.get("shots"), list):
@@ -647,6 +665,13 @@ class StoryBoard:
         finding["state"] = state
         if note is not None:
             finding["note"] = clean(note, 2000)
+        return self._write(story)
+
+    def use_script(self, version: int, script: str, expected: str) -> dict:
+        story = self._raw()
+        if story["script"] != expected:
+            raise ValueError("Your script changed. Reload and compare it with the saved draft first.")
+        story.update(script=script, script_version=version)
         return self._write(story)
 
     def proposal_request(self, kind: str, instruction: str) -> str:

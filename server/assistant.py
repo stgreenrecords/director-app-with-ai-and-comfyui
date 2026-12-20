@@ -19,11 +19,13 @@ from config import edit_config
 PROVIDERS = {"codex": "Codex", "claude": "Claude Code"}
 MODEL_OPTIONS = {
     "codex": {
+        "gpt-6.3-astra": "GPT-6.3 Astra",
         "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.2-astra": "GPT-6.2 Astra",
         "gpt-6.1-sol": "GPT-6.1 Sol", "gpt-6.1-terra": "GPT-6.1 Terra",
         "gpt-6-astra": "GPT-6 Astra", "gpt-6-luna": "GPT-6 Luna",
     },
-    "claude": {"sonnet": "Sonnet", "opus": "Opus", "haiku": "Haiku", "fable": "Fable"},
+    "claude": {"sonnet": "Sonnet", "opus": "Opus", "haiku": "Haiku", "fable": "Fable",
+               "claude-fable-5-2": "Fable 5.2"},
 }
 EFFORT_LEVELS = {
     "codex": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
@@ -112,14 +114,15 @@ class Assistant:
         self.cfg.update({"assistant_models": models, effort_key: effort or None})
         return self.settings(provider)
 
-    def run(self, provider: str, prompt: str, images: list[Path], schema: dict, timeout: int = 420) -> dict:
+    def run(self, provider: str, prompt: str, images: list[Path], schema: dict, timeout: int = 420,
+            *, profile: dict | None = None) -> dict:
         """-> {"data": answer matching the schema, "provider", "model"}"""
         if provider not in PROVIDERS:
             raise AssistantError("Choose Codex or Claude Code")
         path = self.paths().get(provider) or self.paths(refresh=True).get(provider)
         if not path:
             raise AssistantError(f"{PROVIDERS[provider]} was not found on this computer")
-        settings = self.settings(provider)
+        settings = profile or self.settings(provider)
         model = settings["model"] or None
         with tempfile.TemporaryDirectory(prefix="director-assist-") as folder:
             job = Path(folder)
@@ -133,7 +136,7 @@ class Assistant:
                 data = runner(path, job, prompt, names, schema, model, timeout, settings["reasoning_effort"])
             except subprocess.TimeoutExpired:
                 raise AssistantError(f"{PROVIDERS[provider]} did not answer within {timeout} seconds") from None
-        return {"data": data, "provider": provider, "model": model}
+        return {"data": data, "provider": provider, "model": model, "effort": settings["reasoning_effort"]}
 
     @staticmethod
     def _codex(path, job, prompt, names, schema, model, timeout, effort):

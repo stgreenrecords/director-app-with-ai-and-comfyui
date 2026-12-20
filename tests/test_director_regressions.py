@@ -1,5 +1,6 @@
 """Integration regressions with temporary projects and stubbed ComfyUI and assistants."""
 import asyncio
+import hashlib
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 import wave
+import zipfile
 from types import SimpleNamespace
 import unittest
 from pathlib import Path
@@ -74,6 +76,173 @@ class DirectorRegressions(unittest.IsolatedAsyncioTestCase):
     def add_shot(self, name="Shot A"):
         return self.first.inbox.add_shot(name)["id"]
 
+    async def download_export(self, other=None):
+        project = "?project=" + self.first.project["id"]
+        response = await self.client.post("/api/export" + project, json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        info = response.json()
+        url = info["download"]
+        if other:
+            self.assertEqual((await self.client.get(url + "?project=" + other.project["id"])).status_code, 404)
+        result = await self.client.get(url + project)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["content-type"], "application/zip")
+        self.assertEqual(len(result.content), info["bytes"])
+        self.assertEqual((await self.client.get(url + project)).status_code, 404)
+        archive = zipfile.ZipFile(io.BytesIO(result.content))
+        self.addCleanup(archive.close)
+        self.assertIsNone(archive.testzip())
+        self.assertEqual(len(archive.namelist()), len(set(archive.namelist())))
+        return archive, info
+
+    async def test_export_story_history_pending_rows_and_project_isolation(self):
+        ws = self.first
+        ws.story.save({"idea": "Первая идея", "shots": [{"title": "Свет", "action": "Восход"}]})
+        ws.drafts.import_script(ws.story, {"script": "Версия 1", "provider": "codex", "instruction": "Без слов"})
+        reply = {"questions": ["Когда?", "Кто?"], "findings": [{"issue": "Хронология"}]}
+        ws.story.add_round("idea", reply, "Codex")
+        ws.story.set_finding("C1", "accepted", "Сначала утро")
+        ws.story.save({"script": "Сценарий", "idea": "Новая <script>", "answers": [{"q": "Когда?", "a": "Утром"}]})
+        ws.drafts.remember_story_request("logline", "a brief", {"provider": "claude", "data": {"lines": ["A"]}})
+        for field in ("plan", "settings"):
+            ws.drafts.edit({"name": json.dumps([field, "field"]), "value": field, "stamp": 1})
+        before = ws.story.file.read_bytes()
+        other = self.add_project()
+        other.story.save({"idea": "Private idea"})
+        archive, info = await self.download_export(other)
+        self.assertEqual((info["shots"], info["versions"], info["questions"], info["findings"]), (1, 1, 2, 1))
+        self.assertEqual(archive.read("story/initial-idea.md").decode(), "Первая идея")
+        self.assertEqual(archive.read("story/script.md").decode(), "Сценарий")
+        self.assertEqual(archive.read("story/versions/v001/script.md").decode(), "Версия 1")
+        self.assertIn("Без слов", archive.read("story/versions/v001/brief.md").decode())
+        self.assertEqual(json.loads(archive.read("story/requests/001.json"))["answer"]["lines"], ["A"])
+        self.assertEqual([x["value"] for x in json.loads(archive.read("story/form-drafts.json"))], ["plan"])
+        self.assertIn("Восход", archive.read("storyboard/planned-001/shot.md").decode())
+        page = archive.read("index.html").decode()
+        for term in ("Утром", "Кто?", "Сначала утро", "accepted", "Новая &lt;script&gt;"):
+            self.assertIn(term, page)
+        self.assertNotIn("Private idea", page)
+        self.assertEqual(before, ws.story.file.read_bytes())
+
+    async def test_export_preserves_installed_workflow_order_and_inputs_without_generation(self):
+        from workflows import Branch, Port
+        ws = self.first
+        path = Path(ws.cfg["workflows_dir"]) / "SHOT 4.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"nodes":[],"api_key_comfy_org":"omit"}', encoding="utf-8")
+        image = Path(ws.cfg["comfy_input_dir"]) / "first.png"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"first")
+        port = Port(1, "image", "First", True, source_file=image.name)
+        branch = Branch("video", "video", 20, 10, [port], "Installed prompt", 42, 640, 480, duration=13)
+        shot = SimpleNamespace(number=4, file=path.name, description="Shot", sha256="test",
+                               branches={"video": branch})
+        ws.inbox.workflow_source = SimpleNamespace(scan=lambda: [shot], errors=[])
+        archive, info = await self.download_export()
+        self.assertEqual((info["shots"], info["warnings"]), (1, 0))
+        folder = "storyboard/shot-004/"
+        self.assertEqual(json.loads(archive.read(folder + "workflow.json")), {"nodes": []})
+        self.assertEqual(json.loads(archive.read(folder + "branches.json"))["video"]["duration"], 13)
+        self.assertEqual(archive.read(folder + "inputs/001.png"), b"first")
+        self.assertFalse(ws.story.file.exists())
+        self.assertEqual(self.main.DIRECTOR.jobs.data, [])
+
+    async def test_export_rejects_foreign_origin_and_releases_lock_after_error(self):
+        url = "/api/export"
+        denied = await self.client.post(url, headers={"Origin": "https://example.org"})
+        self.assertEqual(denied.status_code, 403)
+        async with self.first.export_lock:
+            self.assertEqual((await self.client.post(url)).status_code, 409)
+        with patch.object(self.main, "build_export", side_effect=OSError("Disk full")):
+            self.assertEqual((await self.client.post(url)).status_code, 409)
+        self.assertFalse(self.first.downloads)
+        self.assertFalse(self.first.export_lock.locked())
+
+    async def test_export_before_review_reads_video_metadata_and_approved_backup(self):
+        import av
+        ws = self.first
+        sid = self.add_shot()
+        ws.inbox.approved_dir.mkdir(parents=True, exist_ok=True)
+        path = ws.inbox.approved_dir / "approved.mp4"
+        graph = {"1": {"class_type": "LoadImage", "inputs": {"image": "frame.png"}},
+                 "2": {"class_type": "VideoGen", "inputs": {"seed": 77, "prompt": "The door opens."}}}
+        with av.open(str(path), "w", options={"movflags": "use_metadata_tags"}) as container:
+            container.metadata["prompt"] = json.dumps(graph)
+            container.metadata["workflow"] = '{"nodes":[]}'
+            stream = container.add_stream("mpeg4", rate=24)
+            stream.width = stream.height = 32
+            stream.pix_fmt = "yuv420p"
+            frame = av.VideoFrame(32, 32, "yuv420p")
+            for plane in frame.planes:
+                plane.update(bytes(plane.buffer_size))
+            for packet in stream.encode(frame) + stream.encode():
+                container.mux(packet)
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        side = {"approved_by": "user", "sha256": sha}
+        path.with_name(path.name + ".director.json").write_text(json.dumps(side), encoding="utf-8")
+        image = Path(ws.cfg["comfy_input_dir"]) / "frame.png"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"input")
+        ws.inbox.db.data["takes"][sha] = {"name": "gone.mp4", "rel": "gone.mp4", "sha256": sha,
+            "decision": "approved", "shot_id": sid, "approved_path": str(path), "missing": True}
+        archive, info = await self.download_export()
+        root = "storyboard/shot-001/takes/take-001/"
+        self.assertEqual(info["warnings"], 0)
+        self.assertEqual(archive.read(root + "video.mp4"), path.read_bytes())
+        self.assertEqual(json.loads(archive.read(root + "approval.json")), side)
+        self.assertEqual(json.loads(archive.read(root + "prompt.json")), graph)
+        self.assertEqual(archive.read(root + "prompt.txt"), b"The door opens.")
+        self.assertEqual(archive.read(root + "inputs/001.png"), b"input")
+        take = json.loads(archive.read(root + "take.json"))
+        self.assertEqual((take["seed"], take["video_info"]["width"]), (77, 32))
+
+    async def test_export_per_take_materials_and_missing_video(self):
+        ws = self.first
+        sid = self.add_shot()
+        inputs = Path(ws.cfg["comfy_input_dir"])
+        audio = inputs / self.main.soundtrack.folder(ws.cfg, sid) / "clip.wav"
+        audio.parent.mkdir(parents=True)
+        audio.write_bytes(b"clip")
+        (inputs / "frame.png").write_bytes(b"frame")
+        (inputs.parent / "outside.png").write_bytes(b"private")
+        ws.plans.save(sid, {"summary": {"text": "Opening"}})
+        ws.setups.save(sid, {"prompt": "new shot", "images": {"first": "input:frame.png"},
+                             "pictures": ["input:../outside.png"], "audio": "soundtrack:clip.wav"})
+        ws.inbox.output.mkdir(parents=True, exist_ok=True)
+        for i, decision in enumerate(("approved", "rejected", "pending")):
+            path = ws.inbox.output / f"clip{i}.mp4"
+            data = f"test video {i}".encode()
+            sha = hashlib.sha256(data).hexdigest()
+            record = {"name": path.name, "path": str(path), "rel": path.name, "sha256": sha,
+                      "decision": decision, "shot_id": sid if i < 2 else None, "hidden": i == 1, "note": "note"}
+            ws.inbox.db.data["takes"][sha] = record
+            if i == 2:
+                continue
+            path.write_bytes(data)
+            (inputs / f"{i}.jpg").write_bytes(bytes([i]))
+            review = ws.inbox.review_dir(record)
+            (review / "frames").mkdir(parents=True)
+            (review / "frames/first.jpg").write_bytes(b"first")
+            report = {"take": record, "generation": {"found": True, "seeds": [i], "inputs": [{"file": f"{i}.jpg"}],
+                      "prompts": [{"role": "positive", "text": f"prompt{i}"}]}, "api_key": "private"}
+            (review / "review.json").write_text(json.dumps(report), encoding="utf-8")
+        archive, info = await self.download_export()
+        self.assertEqual((info["shots"], info["takes"], info["warnings"]), (1, 3, 2))
+        root = "storyboard/shot-001/"
+        self.assertIn("Opening", archive.read(root + "plan.json").decode())
+        self.assertEqual(archive.read(root + "inputs/001.png"), b"frame")
+        self.assertEqual(archive.read(root + "inputs/003.wav"), b"clip")
+        self.assertNotIn(b"private", b"".join(archive.read(name) for name in archive.namelist()))
+        for i in range(2):
+            folder = root + f"takes/take-{i + 1:03d}/"
+            take = json.loads(archive.read(folder + "take.json"))
+            self.assertEqual((take["seed"], take["hidden"]), (i, bool(i)))
+            self.assertEqual(archive.read(folder + "video.mp4"), f"test video {i}".encode())
+            self.assertEqual(archive.read(folder + "review/frames/first.jpg"), b"first")
+            self.assertEqual(archive.read(folder + "inputs/001.jpg"), bytes([i]))
+            self.assertEqual(archive.read(folder + "prompt.txt"), f"prompt{i}".encode())
+        self.assertIsNone(json.loads(archive.read("storyboard/unsorted/takes/take-001/take.json"))["video"])
+
     async def test_project_request_is_pinned_before_prompt_translation(self):
         other = self.add_project()
         origin = self.first.project["id"]
@@ -117,6 +286,114 @@ class DirectorRegressions(unittest.IsolatedAsyncioTestCase):
             response = await task
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.first.plans.load(shot)["status"], "reviewed")
+
+    async def test_script_roundtrip_freezes_skills_and_switches_reviewers_without_changing_defaults(self):
+        board, assistant = self.first.story, self.main.ASSISTANT
+        board.save({"mode": "together", "idea": "Original idea", "script": "Director text",
+                    "answers": [{"q": "Where?", "a": "Station"}]})
+        skill = Path(board.cfg["project_root"]) / ".agents/skills/planning-script/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("Special project rule.", encoding="utf-8")
+        assistant.cfg.update(assistant_models={"codex": "my-writer", "claude": "sonnet"},
+                             codex_reasoning_effort="high", claude_reasoning_effort="medium")
+        assistant._paths = {"codex": "mock", "claude": "mock"}
+        calls = []
+
+        def respond(path, job, prompt, names, schema, model, timeout, effort):
+            calls.append((model, effort, prompt))
+            return {"script": f"Draft {len(calls)}", "notes": [f"Fix {len(calls)}"], "questions": ["Where next?"]}
+
+        api = "/api/story/scripts"
+        with patch.object(assistant, "_codex", respond), patch.object(assistant, "_claude", respond):
+            first = await self.client.post("/api/story/propose", json={"kind": "script", "provider": "codex",
+                                                                      "instruction": "Keep the ending."})
+            self.assertEqual(first.status_code, 200, first.text)
+            original = calls[0][2]
+            for part in ("Keep the ending.", "Station", "Special project rule.", "Original idea"):
+                self.assertIn(part, original)
+            skill.write_text("Later rule", encoding="utf-8")
+            board.save({"idea": "Later idea"})
+            for version in (1, 2):
+                response = await self.client.post(api + "/review", json={"version": version, "provider": "claude"})
+                self.assertEqual(response.status_code, 200, response.text)
+                prompt = calls[version][2]
+                for part in (original, f"Draft {version}", f"Fix {version}", "Where next?", "COMPLETE revised script"):
+                    self.assertIn(part, prompt)
+                self.assertNotIn("Later rule", prompt)
+                self.assertNotIn("Later idea", prompt)
+            self.assertEqual([x[:2] for x in calls], [("my-writer", "high"), ("claude-fable-5-2", "xhigh"),
+                                                      ("gpt-6.3-astra", "ultra")])
+            self.assertEqual(assistant.settings("claude")["model"], "sonnet")
+            self.assertEqual(assistant.settings("codex")["reasoning_effort"], "high")
+            self.assertEqual(board.load()["script"], "Director text")
+            reopened = self.main.Drafts(self.first.drafts.path).view()
+            self.assertIn(reopened["reviewers"]["codex"]["model"], reopened["codex_models"])
+            self.assertNotIn("gpt-5.3-astra", reopened["codex_models"])
+            self.assertEqual(reopened["proposal"]["script"], "Draft 3")
+            self.assertEqual([v["parent"] for v in reopened["versions"]], [2, 1, None])
+            self.assertNotIn("Special project rule", json.dumps(reopened))
+            await self.client.post(api + "/select", json={"version": 2})
+            unsupported = await self.client.post(api + "/review", json={"version": 2, "codex_model": "gpt-5.3-astra"})
+            self.assertEqual(unsupported.status_code, 409)
+            self.assertIn("Reload Director", unsupported.json()["detail"])
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(self.first.drafts.view()["proposal"]["id"], 2)
+            stale = await self.client.post(api + "/use", json={"version": 2, "expected": "stale"})
+            self.assertEqual(stale.status_code, 409)
+            used = await self.client.post(api + "/use", json={"version": 2, "expected": "Director text"})
+            self.assertIsNone(used.json()["proposal"])
+            self.assertEqual(board.load()["script"], "Draft 2")
+            board.save({"script": "User edit"})
+            result = await self.client.post(api + "/review", json={"version": 2, "main": True, "script": "User edit",
+                                                                   "codex_model": "gpt-6.2-astra"})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(calls[-1][:2], ("gpt-6.2-astra", "ultra"))
+            self.assertIn("User edit", calls[-1][2])
+            self.assertEqual(board.load()["script"], "User edit")
+            self.assertEqual(self.first.drafts.version(4)["parent"], 2)
+            self.assertEqual(self.first.drafts.version(2)["answer"]["script"], "Draft 2")
+
+    async def test_script_review_busy_and_invalid_reply_preserve_previous_draft(self):
+        api = "/api/story/scripts"
+        self.first.story.save({"idea": "Idea"})
+        old = await self.client.post(api + "/import", json={"script": "Old draft", "provider": "claude"})
+        self.assertEqual(old.status_code, 200, old.text)
+        started, released = threading.Event(), threading.Event()
+
+        def respond(*args, **kwargs):
+            started.set()
+            released.wait(5)
+            return {"data": {"script": " ", "notes": [], "questions": []}}
+
+        with patch.object(self.main.ASSISTANT, "run", respond):
+            task = asyncio.create_task(self.client.post(api + "/review", json={"version": 1}))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 5))
+                self.assertEqual((await self.client.get(api)).json()["busy"]["provider"], "codex")
+                for action in ("/review", "/select"):
+                    busy = await self.client.post(api + action, json={"version": 1})
+                    self.assertEqual(busy.status_code, 409)
+            finally:
+                released.set()
+            self.assertEqual((await task).status_code, 409)
+        self.assertEqual((await self.client.get(api)).json(), old.json())
+        self.assertEqual((await self.client.post(api + "/review", json={"version": 42})).status_code, 409)
+        self.assertEqual(self.add_project().drafts.view()["versions"], [])
+
+    async def test_field_drafts_survive_restart_and_ignore_late_requests(self):
+        path = "/api/drafts?project=" + self.first.project["id"]
+        other = self.add_project()
+        for stamp, value in ((2, "Сцена\n" * 15000), (1, "late")):
+            response = await self.client.post(path, json={"name": "dialog/shot", "value": value, "stamp": stamp})
+            self.assertEqual(response.status_code, 200, response.text)
+        disk = self.main.Drafts(self.first.drafts.path)
+        self.assertEqual(disk.fields(), {"dialog/shot": "Сцена\n" * 15000})
+        self.assertEqual((await self.client.get("/api/drafts?project=" + other.project["id"])).json(), {})
+        for stamp, value in ((4, None), (3, "too late")):
+            await self.client.post(path, json={"name": "dialog/shot", "value": value, "stamp": stamp})
+        self.assertEqual((await self.client.get(path)).json(), {})
+        self.assertEqual((await self.client.post(path, json={"stamp": 6})).status_code, 400)
+        self.assertEqual((await self.client.post(path, json={}, headers={"X-Director-Request": ""})).status_code, 403)
 
     async def test_results_cannot_review_an_edited_story_or_plan(self):
         shot = self.add_shot()

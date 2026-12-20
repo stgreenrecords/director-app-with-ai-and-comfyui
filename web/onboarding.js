@@ -125,10 +125,12 @@ function questionCard(question) {
   const card = el("div", "ob-card ob-question");
   const step = ob.data.steps.find(item => item.id === question.step);
   card.append(el("h3", "", `${step ? step.title : "Setup"} · your answer is needed`), el("p", "ob-text", question.text));
+  let input;
   const send = async answer => {
     if (!String(answer).trim()) return;
     card.querySelectorAll("button, input").forEach(node => { node.disabled = true; });
-    try { ob.data = await api("/api/onboarding/answer", { answer }); } catch (error) { toast(error.message, "err"); }
+    const clear = drafts.checkpoint([input]);
+    try { ob.data = await api("/api/onboarding/answer", { answer }); clear(); } catch (error) { toast(error.message, "err"); }
     ob.print = "";
     paint();
   };
@@ -143,7 +145,8 @@ function questionCard(question) {
   }
   if (question.field || !question.options?.length) {
     const row = el("div", "ob-field");
-    const input = el("input");
+    input = el("input");
+    drafts.bind(input, "setup", question.step, question.text);
     input.placeholder = question.field || "Your answer";
     input.onkeydown = event => { if (event.key === "Enter") send(input.value); };
     const button = el("button", "btn btn-gen", "Send");
@@ -213,4 +216,4 @@ function paintFinished(main, data) {
   main.append(card, logCard(data));
 }
 
-poll();
+drafts.load().then(poll);
