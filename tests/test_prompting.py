@@ -128,6 +128,28 @@ class AssistantTests(unittest.TestCase):
                 self.assertNotIn("--effort", command)
                 self.assertFalse(any(arg.startswith("model_reasoning_effort=") for arg in command))
 
+    def test_an_assistant_updated_while_director_runs_is_found_again(self):
+        """Codex and Claude Code live in a folder named after their version; an update removes the old one."""
+        def respond(command, **kwargs):
+            if command[0] == "old-claude":
+                raise FileNotFoundError(2, "The system cannot find the file specified")
+            return assistant.subprocess.CompletedProcess(command, 0, stdout=b'{"structured_output": {"ok": true}}')
+
+        helper = assistant.Assistant({})
+        helper._paths = {"codex": None, "claude": "old-claude"}
+        with patch.object(assistant.subprocess, "run", side_effect=respond) as run, \
+                patch.object(assistant, "_find_claude", return_value="new-claude"), \
+                patch.object(assistant, "_find_codex", return_value=None):
+            self.assertTrue(helper.run("claude", "check", [], {})["data"]["ok"])
+            self.assertEqual(run.call_args.args[0][0], "new-claude")
+            self.assertEqual(helper.paths()["claude"], "new-claude")       # later requests use the new place
+        helper._paths = {"codex": None, "claude": "old-claude"}
+        with patch.object(assistant.subprocess, "run", side_effect=respond), \
+                patch.object(assistant, "_find_claude", return_value="old-claude"), \
+                patch.object(assistant, "_find_codex", return_value=None):
+            with self.assertRaisesRegex(assistant.AssistantError, "Claude Code was not found on this computer"):
+                helper.run("claude", "check", [], {})                      # a plain message, not a system error
+
     def test_image_prompt_guidance_reaches_both_assistants(self):
         """The assistants run in an empty folder, so the still-image skill has to travel inside the request."""
         import assets

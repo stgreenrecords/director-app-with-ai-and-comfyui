@@ -133,7 +133,18 @@ class Assistant:
                 names.append(target.name)
             runner = self._codex if provider == "codex" else self._claude
             try:
-                data = runner(path, job, prompt, names, schema, model, timeout, settings["reasoning_effort"])
+                try:
+                    data = runner(path, job, prompt, names, schema, model, timeout, settings["reasoning_effort"])
+                except FileNotFoundError:
+                    # The tool was updated while Director was running: its folder is named after its version,
+                    # so the path found earlier is gone. Look for it again and try once more.
+                    fresh = self.paths(refresh=True).get(provider)
+                    if not fresh or fresh == path:
+                        raise AssistantError(f"{PROVIDERS[provider]} was not found on this computer") from None
+                    try:
+                        data = runner(fresh, job, prompt, names, schema, model, timeout, settings["reasoning_effort"])
+                    except FileNotFoundError:
+                        raise AssistantError(f"{PROVIDERS[provider]} was not found on this computer") from None
             except subprocess.TimeoutExpired:
                 raise AssistantError(f"{PROVIDERS[provider]} did not answer within {timeout} seconds") from None
         return {"data": data, "provider": provider, "model": model, "effort": settings["reasoning_effort"]}
