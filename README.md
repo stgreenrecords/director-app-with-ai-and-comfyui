@@ -6,7 +6,7 @@ An AI assistant, Claude Code or Codex, works inside Director with you: it challe
 
 ## What it does
 
-- **Story.** Start from an idea. Bring your own script and shot split, or develop them with the assistant. The idea and the split are challenged against screenwriting practice (`planning-script`), every cut between two shots is checked (`stitching-shots`), and a fresh reader reviews the finished plan for grip and surprise (`story-review`). Everything stays editable: the whole story and every single shot.
+- **Story.** Start from an idea. Bring your own script and shot split, or develop them with the assistant. The idea and the split are challenged against screenwriting practice (`planning-script`), every cut between two shots is checked (`stitching-shots`), and a fresh reader reviews the finished plan for grip and surprise (`story-review`). Craft helpers add decision cards on suspense, light, blocking, performance, voice, design and continuity to story challenges, plan reviews and prompts. Everything stays editable: the whole story and every single shot.
 - **Shots.** Each shot goes through four steps: plan it (a short interview), get its assets ready (characters, places, props, first and last frames, generated or imported into a shared library), generate takes, and pick the final take. Shot Assets and the Library use the bundled Nano Banana 3 workflow by default. You can add, remove, and order up to ten reference images per generation.
 - **Workflows per shot.** Every shot can use a different ComfyUI workflow and model: LTX from a first and last frame, LTX from a first frame, MiniMax H3 from reference pictures, from a first and last frame, or from a first frame. Director recommends one from the shot's plan and the pictures it has; you can always choose another. A shot's setup (workflow, prompt, images, length, number of takes) is saved with the shot.
 - **Queue.** Queue takes for one shot, or tick several shots and queue them together, each with its own setup. Jobs run through ComfyUI one after another while you keep working.
@@ -104,6 +104,29 @@ The assistant's working methods are plain Markdown files in `skills/`. Director 
 A project can override a skill by keeping its own copy at `.claude/skills/<name>/` or `.agents/skills/<name>/` inside the project's folder.
 
 The story skills were written from well-known books on screenwriting, editing and directing, in our own words, with the sources named in each skill.
+
+### Craft helpers
+
+Twelve more skills hold short decision cards on one film craft each. Director adds the cards that suit a request to the end of it, and the assistant uses a card only where the material raises its question. Helpers propose; they never approve a plan, an image or a take, and never decide a story fact.
+
+| Helper | Its question | Sent with |
+|---|---|---|
+| `horror-direction` | What the viewer knows and fears, and the order of reveal; setup and payoff | Idea and split challenges, script and split proposals |
+| `suspense-direction` | How a wait is built and held inside a shot or a short run of shots | Idea and split challenges, plan review |
+| `visual-language` | What repeats and what changes in space, tone, colour and rhythm | Idea and split challenges, plan review |
+| `assistant-director` | Breakdown, shared dependencies, readiness and order of preparation | Split challenge and split proposal |
+| `blocking-and-camera` | Positions, camera place and path, who sees what and when; axis, height, shot size and coverage | Plan review, video prompts |
+| `directing-performance` | What a character wants, the cue and the change it causes | Plan review, video prompts |
+| `voice-direction` | How a line, an off-screen voice, breath or silence sounds | Plan review, video prompts |
+| `cinematic-lighting` | Where the light comes from, what it does to faces, what must match between angles | Plan review, video prompts, image prompts |
+| `production-design` | What makes a place or an object the same one in every shot | Plan review, image prompts |
+| `script-supervision` | Props, hands, wardrobe, injuries and voice carried from shot to shot | Plan review |
+| `effects-previsualization` | The stages of a visible change, physical contact, what must stay recognisable | Plan review |
+| `creature-design` | A creature or changed body as a construction that holds between frames | Plan review, image prompts |
+
+The two reviewers of a shot plan read different helpers: the first reads blocking, performance, voice and light; the second reads continuity, design, effects, creatures, suspense and visual language. A project can change the lists in its settings under `craft_helpers`, for example `{"story": [], "image": ["cinematic-lighting"]}`; an empty list switches the helpers off for that request. The request names are `story`, `split`, `plan-main`, `plan-edge`, `video` and `image`.
+
+The cards were written from books on directing, cinematography, design and production, in our own words; each helper names its sources and says what they do not cover. `blocking-and-camera` and `creature-design` are preliminary: one of their sources could not be read in full.
 
 ## Dark material
 

@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+import helpers
 import language
 from store import _atomic_write
 
@@ -401,7 +402,12 @@ class ShotPlans:
                           "== Shared asset library ==", *summary, "", "== Project rules (AGENTS.md) ==", rules])
         return body, images, captions
 
+    def review_cards(self, layer: str) -> list[dict]:
+        """The craft helper cards one reviewer reads with the plan (see helpers.py)."""
+        return helpers.load(self.root, helpers.PLAN[layer], self.cfg.get("craft_helpers"))
+
     def review_request(self, layer: str, body: str, captions: list[str]) -> str:
+        cards = self.review_cards(layer)
         lines = [f"You are reviewing the plan for one shot of {self.cfg.get('project_blurb') or 'this project'} before "
                  "anything is generated. You only read; you generate nothing.", "", BRIEFS[layer], "",
                  *language.answer_rule(), ""]
@@ -416,7 +422,7 @@ class ShotPlans:
             "several. No praise, no summary and no verdict on the plan as a whole. An unanswered question in the plan is a "
             "finding only when the shot cannot be generated without it. Creative choices are findings only when they "
             "contradict the director's own stated intent, a project rule, or a neighbouring shot. Return an empty list "
-            "when you find nothing.", "", body]
+            "when you find nothing.", *helpers.rule(cards, "findings"), "", body, *helpers.block(cards)]
         return "\n".join(lines)
 
     def verify_request(self, body: str, findings: list[dict]) -> str:

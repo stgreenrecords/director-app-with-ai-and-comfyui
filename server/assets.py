@@ -7,6 +7,7 @@ adopt call, which the user's click makes, turns a candidate into a library asset
 """
 from __future__ import annotations
 
+import helpers
 import language
 from compose import save_nodes
 import json
@@ -361,7 +362,8 @@ class AssetStudio:
 
     # ------------------------------------------------------------------ assistant-written image prompts
     def write_request(self, title: str, kind: str, why: str, current: str, captions: list[str], plan_text: str,
-                      instruction: str, guidance: list[dict] | None = None) -> str:
+                      instruction: str, guidance: list[dict] | None = None,
+                      cards: list[dict] | None = None) -> str:
         """guidance: the still-image skill text ([{"file", "text"}]); it reaches the assistant inside the request,
         because the assistant runs in an empty folder and cannot load a skill itself."""
         guided = [
@@ -387,7 +389,7 @@ class AssetStudio:
             "- Take wardrobe, state, camera position, light, colour grade and mood from the shot plan below. Invent no "
             "story facts, no extra people and no objects the plan does not mention.",
             "- Photorealistic film still, no text, captions, borders or watermarks in the image.",
-            *guided,
+            *guided, *helpers.rule(cards or [], "prompt"),
             "- If the plan is missing something the image depends on, or a reference image contradicts the plan, say so "
             "in notes or questions instead of guessing.", *language.answer_rule(), *language.prompt_rule(), "",
             "Return `prompt` (ready to send), `notes` (short points on what you assumed or changed) and `questions` "
@@ -405,6 +407,7 @@ class AssetStudio:
             lines += ["", "== Image guidance =="]
             for entry in guidance:
                 lines += [f"### {entry['file']}", entry["text"], ""]
+        lines += helpers.block(cards or [])
         return "\n".join(lines)
 
     def write_material(self, refs: list[str]) -> tuple[list[Path], list[str]]:

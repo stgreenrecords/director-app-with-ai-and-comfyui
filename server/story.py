@@ -14,6 +14,7 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
+import helpers
 import language
 from store import _atomic_write
 
@@ -238,7 +239,8 @@ class StoryBoard:
                 "can_apply": self.inbox.workflow_source is None and gate["idea"]["passed"] and gate["split"]["passed"] and gate["review"]["passed"],
                 "workflow_backed": self.inbox.workflow_source is not None,
                 "modes": MODES, "skill": [entry["file"] for name in (SKILL, STITCHING, REVIEW)
-                                          for entry in load_skill(self.cfg["project_root"], name)],
+                                          for entry in load_skill(self.cfg["project_root"], name)]
+                + helpers.files(self.craft_cards("split")),
                 "folder": str(self.dir)}
 
     def _write(self, story: dict) -> dict:
@@ -469,7 +471,11 @@ class StoryBoard:
                 "- A point the director already decided to keep must not be raised again.",
                 *language.answer_rule()]
 
-    def _skill_block(self, stitching: bool = False) -> list[str]:
+    def craft_cards(self, use: str) -> list[dict]:
+        """The craft helper cards that go with a story request (see helpers.py): story | split."""
+        return helpers.load(self.cfg["project_root"], use, self.cfg.get("craft_helpers"))
+
+    def _skill_block(self, stitching: bool = False, cards: list[dict] | None = None) -> list[str]:
         entries = load_skill(self.cfg["project_root"])
         if not entries:
             raise FileNotFoundError("The planning-script skill was not found; it is a required part of story planning")
@@ -478,7 +484,7 @@ class StoryBoard:
             lines += [f"### {entry['file']}", "", entry["text"], ""]
         if stitching:
             lines += self.stitching_skill()
-        return lines
+        return lines + helpers.block(cards or [])
 
     def stitching_skill(self) -> list[str]:
         entries = load_skill(self.cfg["project_root"], STITCHING)
@@ -533,15 +539,16 @@ class StoryBoard:
                       "changes, and exactly what to add or alter in which shot). A join that is risk or conflict and "
                       "matters must also appear as a finding with both shot numbers."],
         }[stage]
+        cards = self.craft_cards("split" if stage == "split" else "story")
         lines = [f"You are the script consultant for {self.cfg.get('project_blurb') or 'this project'}. Your job now is to "
-                 f"challenge {STAGES[stage]}.", "", *self._rules(), "", *focus, "",
+                 f"challenge {STAGES[stage]}.", "", *self._rules(), *helpers.rule(cards, "findings"), "", *focus, "",
                  "Return: `verdict` (two to four sentences: does it work, and the one thing that matters most), `strengths` "
                  "(up to four specific things that work and should be kept), `findings` (at most ten, the most important "
                  "first; each with `area`, `severity` high|medium|low, `issue`, `principle` (the rule it breaks, in one "
                  "sentence), `source` (book and concept, for example 'Truby: need versus desire'), `suggestion` (a concrete "
                  "change or two options to choose from) and `shots` (shot numbers concerned, or an empty list)), and "
                  "`questions` (at most six things only the director can answer and that would change your advice).", "",
-                 *self.material(story, stage == "split"), *self._skill_block(stitching=stage == "split")]
+                 *self.material(story, stage == "split"), *self._skill_block(stitching=stage == "split", cards=cards)]
         return "\n".join(lines)
 
     def review_request(self, story: dict) -> str:
@@ -711,11 +718,13 @@ class StoryBoard:
                       "the cut and what changes; for the last shot, how the piece ends). Write each `action` so that its "
                       "first and last state are explicit."],
         }[kind]
+        cards = self.craft_cards({"script": "story", "split": "split"}[kind]) if kind in ("script", "split") else []
         lines = [f"You are the script consultant for {self.cfg.get('project_blurb') or 'this project'}.", "", *self._rules(),
+                 *helpers.rule(cards, "findings"),
                  "- This is a proposal. The director will read it and take it, change it or discard it.", "", *task, ""]
         if instruction.strip():
             lines += ["The director's instruction for this proposal:", instruction.strip(), ""]
-        lines += [*self.material(story, True), *self._skill_block(stitching=kind == "split")]
+        lines += [*self.material(story, True), *self._skill_block(stitching=kind == "split", cards=cards)]
         return "\n".join(lines)
 
     def stitch_context(self, shot_id: str, approved_prompts: dict | None = None) -> str:

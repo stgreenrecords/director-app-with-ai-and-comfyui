@@ -37,6 +37,7 @@ from comfy import ComfyError  # noqa: E402
 from config import APP_DIR, load_config  # noqa: E402
 from converter import ConverterError  # noqa: E402
 from director import Director  # noqa: E402
+import helpers  # noqa: E402
 import prompting  # noqa: E402
 from assistant import PROVIDERS, Assistant, AssistantError  # noqa: E402
 from images import ImageShelf  # noqa: E402
@@ -1159,9 +1160,9 @@ async def assets_write(body: dict = Body(...)):
         _gone(e)
     except (BlockedError, FileNotFoundError) as e:
         _err(e, 409)
-    guidance = _image_guidance()
+    guidance, cards = _image_guidance(), _craft_cards("image")
     request = STUDIO.write_request(need["title"], need["kind"], need["why"], str(body.get("current") or need["prompt"]),
-                                   captions, plan_text, str(body.get("instruction") or ""), guidance)
+                                   captions, plan_text, str(body.get("instruction") or ""), guidance, cards)
     try:
         result = await asyncio.to_thread(ASSISTANT.run, provider, request, files, prompting.PROMPT_SCHEMA)
     except AssistantError as e:
@@ -1169,7 +1170,7 @@ async def assets_write(body: dict = Body(...)):
     data = result["data"]
     return {"prompt": str(data.get("prompt") or "").strip(), "notes": data.get("notes") or [],
             "questions": data.get("questions") or [], "provider": result["provider"],
-            "guidance": [entry["file"] for entry in guidance]}
+            "guidance": [entry["file"] for entry in guidance + cards]}
 
 
 @app.get("/api/sequence/{shot_id}/assets")
@@ -1460,6 +1461,12 @@ def _guidance(family: str) -> list[dict]:
                                    shared_root=APP_DIR)
 
 
+def _craft_cards(use: str) -> list[dict]:
+    """The craft helper cards that go with a prompt request (see helpers.py): video | image."""
+    cfg = workspace().cfg
+    return helpers.load(cfg["project_root"], use, cfg.get("craft_helpers"))
+
+
 def _image_guidance() -> list[dict]:
     """The still-image skill, sent with every request for an image prompt (a project's own copy comes first)."""
     cfg = workspace().cfg
@@ -1470,7 +1477,8 @@ def _image_guidance() -> list[dict]:
 async def assistant_info():
     import asyncio
     providers = await asyncio.to_thread(ASSISTANT.providers)
-    guidance = {family: [entry["file"] for entry in _guidance(family)] for family in prompting.DEFAULT_GUIDANCE}
+    cards = helpers.files(_craft_cards("video"))
+    guidance = {family: [entry["file"] for entry in _guidance(family)] + cards for family in prompting.DEFAULT_GUIDANCE}
     return {"providers": providers, "guidance": guidance, "preferred": ONBOARD.state["assistant"].get("provider")}
 
 
@@ -1481,7 +1489,7 @@ async def assistant_prompt(body: dict = Body(...)):
     family = body.get("family")
     if family not in prompting.DEFAULT_GUIDANCE:
         _err(ValueError("Prompt help is available for LTX and MiniMax H3 workflows"))
-    guidance = _guidance(family)
+    guidance, cards = _guidance(family), _craft_cards("video")
     images, files = [], []
     try:
         for item in (body.get("images") or [])[:5]:
@@ -1509,7 +1517,7 @@ async def assistant_prompt(body: dict = Body(...)):
     request = prompting.prompt_request(family, str(body.get("shot") or ""), images, body.get("duration"),
                                        instruction, str(body.get("draft") or ""),
                                        body.get("other") or {}, guidance + stitch_skill, plan_text,
-                                       workspace().cfg.get("project_blurb") or "this project", stitch)
+                                       workspace().cfg.get("project_blurb") or "this project", stitch, cards)
     try:
         result = await asyncio.to_thread(ASSISTANT.run, body.get("provider"), request, files, prompting.PROMPT_SCHEMA)
     except AssistantError as e:
@@ -1517,7 +1525,7 @@ async def assistant_prompt(body: dict = Body(...)):
     data = result["data"]
     return {"prompt": str(data.get("prompt") or "").strip(), "notes": data.get("notes") or [],
             "questions": data.get("questions") or [], "provider": result["provider"],
-            "guidance": [entry["file"] for entry in guidance + stitch_skill]}
+            "guidance": [entry["file"] for entry in guidance + stitch_skill + cards]}
 
 
 @app.post("/api/takes/fit")

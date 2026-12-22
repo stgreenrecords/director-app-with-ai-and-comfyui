@@ -21,3 +21,4 @@ Use the [director-onboarding](skills/director-onboarding/SKILL.md) skill. Normal
 - Run a test file directly: `.venv/Scripts/python.exe tests/test_story.py` (Windows) or `.venv/bin/python tests/test_story.py`.
 - Text shown to the person is plain English in the code; the language feature collects it from the source files, so write complete sentences as string literals.
 - Skills are in `skills/<name>/SKILL.md` with `references/`. They are written in our own words; do not paste text from books or other copyrighted sources.
+- Craft helpers are skills whose `references/decisions.md` holds one-line cards (`- **ID Title.** When: ... Rule: ... Unless: ... Check: ... [Author]`). `server/helpers.py` decides which helpers travel with which request; `tests/test_helpers.py` fixes the card shape and counts. Cards stay in English and name no project.

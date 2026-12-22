@@ -12,6 +12,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+import helpers
 import language
 
 STATUSES = ("OBSERVED", "MISMATCH", "UNKNOWN")
@@ -103,7 +104,10 @@ def load_guidance(project_root, family: str, configured=None, shared_root=None) 
 
 
 def prompt_request(family: str, shot: str, images: list[dict], duration, instruction: str, draft: str, other: dict,
-                   guidance: list[dict], plan: str = "", blurb: str = "this project", stitch: str = "") -> str:
+                   guidance: list[dict], plan: str = "", blurb: str = "this project", stitch: str = "",
+                   cards: list[dict] | None = None) -> str:
+    """cards: craft helper cards (see helpers.py); they follow the model's own guidance."""
+    cards = cards or []
     lines = [
         f"You are helping the director of {blurb} write the video generation prompt for "
         f"one shot, for {MODEL_TEXT.get(family, family)}.",
@@ -120,6 +124,7 @@ def prompt_request(family: str, shot: str, images: list[dict], duration, instruc
         "- Keep seeds, duration, resolution and other settings out of the prompt text.",
         "- If something you need is missing, or the request conflicts with an image, say so in notes or questions "
         "rather than inventing it.",
+        *helpers.rule(cards, "prompt"),
         *language.answer_rule(), *language.prompt_rule(),
         "", "Return `prompt` (ready to paste into the workflow), `notes` (short points: what you changed, assumed or "
         "could not resolve) and `questions` (things only the director can decide; may be empty).",
@@ -147,6 +152,7 @@ def prompt_request(family: str, shot: str, images: list[dict], duration, instruc
         lines += [f"### {entry['file']}", entry["text"], ""]
     if not guidance:
         lines.append("(No project guidance files were found for this model.)")
+    lines += helpers.block(cards)
     return "\n".join(lines)
 
 
