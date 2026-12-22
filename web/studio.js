@@ -515,7 +515,7 @@ function assetCard(data, need) {
     studio.busyNeed = need.id;
     generate.disabled = true;
     try {
-      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, { need: need.id, count: Number(count.value), prompt: editor.value, refs: refs.value() });
+      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, { need: need.id, count: Number(count.value), prompt: editor.value, refs: refs.value(), provider: $("#assistant").value });
       toast(`${fresh.queued} image(s) queued`, "ok");
       studio.assetsPrint = "";
       pollQueue();
@@ -584,6 +584,7 @@ async function renderLibrary(main) {
   const holder = el("div", "view");
   holder.id = "library-view";
   main.append(holder);
+  studio.libraryPrint = null;   // a new, empty holder: paint it even when the library has not changed
   await refreshLibrary(holder);
 }
 
@@ -672,7 +673,7 @@ function variantForm(data, holder, preset) {
     generate.disabled = true;
     try {
       const clear = drafts.checkpoint([asset, variant, description, promptBox, kind]);
-      const result = await api("/api/assets/library/generate", { ...f, count: Number(count.value), prompt: promptBox.hidden ? null : promptBox.value });
+      const result = await api("/api/assets/library/generate", { ...f, count: Number(count.value), prompt: promptBox.hidden ? null : promptBox.value, provider: $("#assistant").value });
       clear();
       toast(`${result.queued} image(s) queued. They appear on the asset when they finish.`, "ok");
       studio.libraryForm = null;
