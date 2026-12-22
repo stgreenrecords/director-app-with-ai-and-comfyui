@@ -100,6 +100,8 @@ The assistant's working methods are plain Markdown files in `skills/`. Director 
 | `stitching-shots` | A split is proposed or challenged, and every time a prompt is written for a shot |
 | `story-review` | The finished plan is reviewed by a fresh reader, in a new session |
 | `video-prompting` | A prompt is written or diagnosed for LTX or MiniMax H3 |
+| `still-prompt-composition` | An image prompt is written: what the picture holds and where the camera stands |
+| `image-prompting` | An image prompt is written or diagnosed for Nano Banana: reference images, edits, and the photographer's brief that makes it read as a photograph |
 
 A project can override a skill by keeping its own copy at `.claude/skills/<name>/` or `.agents/skills/<name>/` inside the project's folder.
 

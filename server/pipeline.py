@@ -21,6 +21,7 @@ IMAGE_WORKFLOW = "Director - Images - Nano Banana 3.json"
 LEGACY_IMAGE_WORKFLOW = "Director - Images - Nano Banana Pro.json"
 NANO_BANANA_3 = "GeminiNanoBanana3"
 MAX_IMAGE_REFERENCES = 10
+IMAGE_RESOLUTION = "4K"   # every Nano Banana 3 image is asked for at this size, so one image serves 720p and 4K video
 MUSIC_WORKFLOW = "Director - LTX - Music Video.json"
 DEFAULT_WORKFLOWS = {"image": IMAGE_WORKFLOW, "video_ltx_audio": MUSIC_WORKFLOW}
 BUNDLED_DIR = Path(__file__).resolve().parents[1] / "workflows"
@@ -255,6 +256,8 @@ def set_image_request(api: dict, generator: str, text: str, images: list[str], s
     aspect_key = "resolution.aspect_ratio" if native_refs else "aspect_ratio"
     if aspect and isinstance(inputs.get(aspect_key), str):
         inputs[aspect_key] = aspect
+    if native_refs and isinstance(inputs.get("resolution"), str):
+        inputs["resolution"] = IMAGE_RESOLUTION   # also for a copy of the workflow saved at another size
     for key in list(inputs):
         if key == "images" or (native_refs and key.startswith("images.")):
             del inputs[key]

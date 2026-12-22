@@ -45,8 +45,18 @@ class GuidanceTests(unittest.TestCase):
     def test_director_ships_guidance_for_still_image_prompts(self):
         shipped = prompting.load_image_guidance(self.root, shared_root=APP)
         self.assertEqual([e["file"] for e in shipped], ["skills/still-prompt-composition/SKILL.md",
-                                                        "skills/still-prompt-composition/references/decisions.md"])
+                                                        "skills/still-prompt-composition/references/decisions.md",
+                                                        "skills/image-prompting/SKILL.md",
+                                                        "skills/image-prompting/references/nano-banana.md",
+                                                        "skills/image-prompting/references/photorealism.md"])
         self.assertFalse(shipped[0]["text"].startswith("---"))           # front matter removed
+        self.assertTrue(shipped[2]["text"].startswith("# Image prompting"))
+        self.assertLess(sum(len(e["text"]) for e in shipped), prompting.GUIDANCE_LIMIT)   # nothing cut by the limit
+        model, photo = shipped[3]["text"], shipped[4]["text"]
+        for part in ("image 1", "Keep the camera position", "Change nothing else", "No text, no watermark"):
+            self.assertIn(part, model)                                   # references by number, the keep clause
+        for part in ("plane", "source", "pores", "no retouching"):
+            self.assertIn(part, photo)                                   # the photographer's brief
         self.assertNotIn(prompting.IMAGE, prompting.DEFAULT_GUIDANCE)    # not offered as a video model
         own = self.root / ".agents/skills/still-prompt-composition/SKILL.md"
         own.parent.mkdir(parents=True)
@@ -181,6 +191,9 @@ class AssistantTests(unittest.TestCase):
                 self.assertIn("### skills/still-prompt-composition/SKILL.md", sent[provider])
                 self.assertIn(guidance[0]["text"][:200], sent[provider])
                 self.assertIn(guidance[1]["text"][:200], sent[provider])
+                self.assertIn("### skills/image-prompting/references/nano-banana.md", sent[provider])
+                self.assertIn(guidance[-1]["text"][-200:], sent[provider])     # the last page arrives whole
+                self.assertIn("the way the image model's own page", sent[provider])
         self.assertEqual(sent["codex"], sent["claude"])     # no images attached: both get the identical request
 
     def test_saving_assistant_settings_preserves_other_provider_and_allows_reset(self):

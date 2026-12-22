@@ -120,7 +120,7 @@
       ],
       "widgets_values": [
         "A photorealistic film still.",
-        "2K",
+        "4K",
         "16:9",
         "auto",
         "HIGH",
@@ -131,7 +131,7 @@
       ],
       "widgets_values_named": {
         "prompt": "A photorealistic film still.",
-        "resolution": "2K",
+        "resolution": "4K",
         "resolution.aspect_ratio": "16:9",
         "background": "auto",
         "thinking_level": "HIGH",

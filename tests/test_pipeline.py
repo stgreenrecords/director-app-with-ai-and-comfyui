@@ -110,9 +110,9 @@ class PipelineTests(unittest.TestCase):
     def test_bundled_nano_banana_3_accepts_zero_one_or_ten_native_references(self):
         info = {**INFO, "GeminiNanoBanana3": {"api_node": True, "input": {"required": {
             "images": ["COMFY_AUTOGROW_V3", {}], "prompt": ["STRING", {}],
-            "resolution": ["COMFY_DYNAMICCOMBO_V3", {"options": [{"key": "2K", "inputs": {
+            "resolution": ["COMFY_DYNAMICCOMBO_V3", {"options": [{"key": size, "inputs": {
                 "required": {"aspect_ratio": [["16:9", "1:1"], {}]},
-            }}]}],
+            }} for size in ("2K", "4K")]}],
             "background": [["auto"], {}], "thinking_level": [["HIGH"], {}],
             "seed": ["INT", {"control_after_generate": True}], "response_modalities": [["IMAGE"], {}],
         }, "optional": {"system_prompt": ["STRING", {}]}}}}
@@ -130,11 +130,17 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(list(key for key in inputs if key.startswith("images")),
                                  [f"images.image_{i}" for i in range(1, count + 1)])
                 self.assertEqual(inputs["resolution.aspect_ratio"], "1:1")
-                self.assertEqual(inputs["resolution"], "2K")
+                self.assertEqual(inputs["resolution"], "4K")
                 self.assertEqual([request[inputs[f"images.image_{i}"][0]]["inputs"]["image"]
                                   for i in range(1, count + 1)], names)
                 self.assertFalse(dangling_links(request))
                 self.assertFalse(missing_required(request, info))
+        saved = copy.deepcopy(loaded["api"])                    # a copy of the workflow saved at another size
+        saved[loaded["generator"]]["inputs"]["resolution"] = "2K"
+        request = pipeline.set_image_request(saved, loaded["generator"], "new prompt", [], 12, "16:9", "project/image",
+                                             loaded["save_node"])
+        self.assertEqual(request[loaded["generator"]]["inputs"]["resolution"], pipeline.IMAGE_RESOLUTION)
+        self.assertEqual(pipeline.IMAGE_RESOLUTION, "4K")
 
     def test_missing_node_model_wire_and_save_are_reported_with_a_fix(self):
         broken = copy.deepcopy(IMAGE_API)

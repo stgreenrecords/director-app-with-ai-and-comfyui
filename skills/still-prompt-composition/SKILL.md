@@ -38,6 +38,6 @@ The approved action and its order, the geography, the screen direction, each per
 1. **Visual sentences, ready to insert,** in this order: framing and setting with the camera position; each figure, where it stands and what is behind it; the instant; focus; light and treatment.
 2. **Outside the prompt:** conflicts, assumptions and questions, in a few lines.
 
-The author merges the sentences into ONE prompt in the format of the route in use and returns that prompt. Nothing of the working goes into it: no reasons, no rules, no source names, no card numbers, no checklist.
+The author merges the sentences into ONE prompt in the format of the route in use and returns that prompt. For Nano Banana that route is image-prompting: its page gives the order of sentences, the wording for reference images and the photographic brief. Nothing of the working goes into it: no reasons, no rules, no source names, no card numbers, no checklist.
 
 This skill covers still images only; a video prompt keeps its own route. It writes text and starts nothing: generating, reviewing and approving the image follow the project's own rules.

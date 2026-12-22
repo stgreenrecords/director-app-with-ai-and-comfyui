@@ -22,7 +22,7 @@ You can also use your own workflows instead: save them in ComfyUI and choose the
 
 The music-video workflow also runs directly from the bundled copy. Cut and upload one audio clip per shot, up to 30 seconds. Director sets the audio start to zero and uses the full supplied clip for conditioning and output. The video frame count rounds up to the nearest supported LTX frame grid so the picture covers the audio. The soundtrack can end slightly before the final video frame.
 
-The image workflow also runs from the bundled copy. On upgrade, Director switches projects using its previous bundled image workflow to Nano Banana 3. In Shot Assets or the Library, use **Add reference image…** and arrange the images in the order you want the prompt to refer to them. The prompt assistant and generation use the same order. An empty list generates from the prompt alone.
+The image workflow also runs from the bundled copy. Director always asks Nano Banana 3 for 4K output, whatever size a saved copy of the workflow holds, so one image serves both a 720p and a 4K video; the video workflows scale the frame down themselves. A 4K image uses more credits than a 2K one. On upgrade, Director switches projects using its previous bundled image workflow to Nano Banana 3. In Shot Assets or the Library, use **Add reference image…** and arrange the images in the order you want the prompt to refer to them. The prompt assistant and generation use the same order. An empty list generates from the prompt alone.
 
 ## Where they come from
 

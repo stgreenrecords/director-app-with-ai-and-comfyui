@@ -30,6 +30,112 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def recipe(kind: str, **words) -> str:
+    """A default image prompt, written the way skills/image-prompting asks: what the image is, each reference image
+    by its number with what it supplies, camera and lens, the state, a photographer's brief, then clean exclusions.
+
+    kind: sheet | view | plate | prop | frame. A word that is empty leaves its sentence out. `images` holds the
+    numbers of the reference images that show the subject; `cast` is [(name, [image numbers])] for a frame."""
+    def w(key: str) -> str:
+        return re.sub(r"\s+", " ", str(words.get(key) or "")).strip()
+
+    def full(text: str) -> str:
+        text = text.strip()
+        return text if not text or text[-1] in ".!?\u2026" else text + "."
+
+    def named(numbers: list[int]) -> str:
+        if len(numbers) == 1:
+            return f"image {numbers[0]}"
+        return f"images {', '.join(str(n) for n in numbers[:-1])} and {numbers[-1]}"
+
+    def join(*parts: str) -> str:
+        return " ".join(part for part in parts if part)
+
+    refs = list(words.get("images") or [])
+    size, texture = w("size").lower(), w("texture").lower()
+    lens = "24mm" if "wide" in size else "85mm" if "close" in size else "50mm" if "shoulder" in size else "35mm"
+    medium = ("on 35mm colour negative film" if "grain" in texture else
+              "with a digital cinema camera" if "clean" in texture else "with a cinema camera")
+    light = full(f"Light and colour: {w('light')}") if w("light") else ""
+    wardrobe = full(f"Wardrobe: {w('wardrobe')}") if w("wardrobe") else ""
+    exposure = "The shadows stay dark and keep a little detail, and bright areas are not blown out."
+    skin = ("Natural skin with visible pores, fine lines and uneven tone, loose strands of hair, real cloth with its "
+            "weave and creases")
+    studio = ("A studio photograph with an 85mm portrait lens, in sharp focus. One large soft light in front and "
+              f"slightly above, even across the whole figure. {skin}, true colours. No retouching.")
+    if kind == "sheet":
+        head = f"Character identity sheet{' of ' + w('name') if w('name') else ''} for {w('look')}"
+        return join(
+            full(f"{head}: {w('description')}" if w("description") else head),
+            "One real person, photographed several times on a plain white studio background.", wardrobe,
+            "The panels: a close-up of the face from the front, a view from the waist up from the front, a "
+            "three-quarter view from each side, a full profile and a view from behind, plus three small close-ups "
+            "with different expressions. The same face, hair, build and clothes in every panel.",
+            studio, "No text, no panel labels, no watermark.")
+    if kind == "view":
+        shown = named(refs or [1])
+        several = len(refs) > 1
+        return join(
+            full(f"The person shown in {shown}, exactly the same face, hair, build and age"
+                 f"{', ' + w('how') if w('how') else ''}{': ' + w('description') if w('description') else ''}"),
+            wardrobe, "Exactly one person, shown once, on a plain neutral grey background.",
+            f"{shown.capitalize()} {'supply' if several else 'supplies'} the identity only: do not copy "
+            f"{'their' if several else 'its'} layout, background or pose.",
+            studio, "No text, no watermark.")
+    if kind == "plate":
+        camera = ", ".join(part for part in (
+            w("size") and f"{w('size')} framing", w("angle"), w("size") and f"{lens} lens",
+            "deep focus with near and far both sharp") if part)
+        return join(
+            full(f"Empty environment plate for {w('look')}: {w('where')}"), full(w("place")),
+            f"Keep the layout, materials and fittings shown in {named(refs)} exactly; take the camera position and "
+            "the light from this description." if refs else "",
+            f"The place is empty: no people, no figures in the distance{', no vehicles' if words.get('vehicles') else ''}.",
+            f"Camera: {camera}.", full(w("visible")), light,
+            f"Photographed {medium}. Every light comes from a source that belongs to the scene. {exposure} Surfaces "
+            "show their real material and the wear of use and weather.",
+            "No added text, no watermark.")
+    if kind == "prop":
+        return join(
+            f"{w('name')}, one single object, whole inside the frame, on a plain neutral grey background.",
+            "A studio photograph with an 85mm lens, the whole object in sharp focus. One large soft light from the "
+            "front left and a soft shadow on the ground beneath it. Its real material and finish, with the small "
+            "marks of ordinary use. True colours.",
+            "No hands, no added text, no watermark.")
+    cast = list(words.get("cast") or [])
+    place_image = words.get("place_image")
+    first = words.get("which") == "first"
+    focus = ("deep focus with near and far both sharp" if "wide" in size else
+             "focus on the main subject with the background soft but readable" if not cast else
+             "focus on the eyes with the background soft" if "close" in size else
+             "focus on the far figure with the near shoulder soft" if "shoulder" in size else
+             "focus on the people with the place behind them soft but readable")
+    people = [f"People in the frame: {', '.join(name for name, _ in cast)}." if cast else "No people are in the frame."]
+    for name, numbers in cast:
+        if numbers:
+            several = len(numbers) > 1
+            people.append(f"{named(numbers).capitalize()} {'show' if several else 'shows'} {name}: the same face, "
+                          f"hair and build; ignore the plain background, the even light and the "
+                          f"pose{'s' if several else ''} there.")
+    return join(
+        f"A still from {w('look')}: the {'first' if first else 'last'} frame of one shot, "
+        f"{'the starting state before anything happens' if first else 'the settled state after the action is complete'}.",
+        full(f"Place: {w('location')}") if w("location") else "",
+        f"Image {place_image} shows this place: keep its layout, materials and fittings exactly as shown."
+        if place_image else "",
+        *people, wardrobe,
+        f"Camera: {w('size') or 'medium'} shot, {w('angle') or 'eye level'}, {lens} lens, {focus}.",
+        full(f"The state to show: {w('state')}") if w("state") else "",
+        join(full(f"The shot this frame belongs to: {w('summary')}"),
+             "Show only this one still state and nothing from the middle of the action.") if w("summary") else "",
+        light,
+        join(f"Photographed {medium}.",
+             "The people are lit by the same sources as the place, and their shadows fall with its shadows."
+             if cast else "", exposure, f"{skin}, surfaces with their real wear." if cast else
+             "Surfaces show their real material and the wear of use and weather."),
+        "No text, no captions, no watermark, no retouching." if cast else "No text, no captions, no watermark.")
+
+
 class AssetStudio:
     def __init__(self, cfg, inbox, plans, shelf, director):
         self.cfg, self.inbox, self.plans, self.shelf, self.director = cfg, inbox, plans, shelf, director
@@ -155,19 +261,15 @@ class AssetStudio:
         wardrobe = a("wardrobe")
         for name in people:
             sheet = need("character", name, "sheet", f"{name} · identity sheet", "In frame in this shot.",
-                         f"Character identity sheet of {name} for {self.look}. {wardrobe} "
-                         "One person only, shown several times on a plain white background: a front close-up of the face, "
-                         "a front view from the waist up, a three-quarter view from each side, a full profile and a view "
-                         "from behind, plus three small close-ups with different expressions. Same face, hair, build and "
-                         "clothes in every panel. Even neutral light, no text.", [])
+                         recipe("sheet", name=name, look=self.look, wardrobe=wardrobe), [])
             for view, words in VIEW_WORDS.items():
                 if any(word in camera for word in words):
+                    seen = "from directly behind" if view == "back" else "in full profile from the side"
                     need("character", name, view, f"{name} · {view} view",
                          f"The camera sees {name} {'from behind' if view == 'back' else 'from the side'} in this shot.",
-                         f"The person in image 1, exactly the same face, hair, build and clothes, seen "
-                         f"{'from directly behind' if view == 'back' else 'in full profile from the side'}, from the "
-                         f"waist up, standing naturally. {wardrobe} Plain neutral grey background, soft even light, "
-                         "photorealistic, one person only, no text.", [sheet["token"]])
+                         recipe("view", images=[1], wardrobe=wardrobe,
+                                how=f"in the same clothes, seen {seen}, from the waist up, standing naturally"),
+                         [sheet["token"]])
         place = (answers.get("location") or {})
         location_need = None
         for label in place.get("choice") or []:
@@ -175,40 +277,42 @@ class AssetStudio:
                 or self.inbox.slug(label).lower()
             views = [self._token(v.get("path")) for v in self.variants(library, "location", key).values()]
             views = [v for v in views if v][:3]
-            based = "the same place as in the reference image" + ("s" if len(views) > 1 else "") if views else label
+            shown = list(range(1, len(views) + 1))
+            based = f"{label}, the place shown in the reference image{'s' if len(views) > 1 else ''}" if views else label
             location_need = need(
                 "location", key, slug.lower(), f"{label} · view for this shot",
                 "The camera position of this shot. Choose an existing view if one already fits.",
-                f"Empty environment plate, no people and no vehicles: {based}. {place.get('text') or ''} "
-                f"Camera: {a('size') or 'medium'} framing, {a('angle') or 'eye level'}. {a('visible')} {look}. "
-                "Photorealistic film still, natural detail, no text.", views)
+                recipe("plate", look=self.look, where=based, place=place.get("text"), images=shown, vehicles=True,
+                       size=a("size") or "medium", angle=a("angle") or "eye level", visible=a("visible"), light=look,
+                       texture=a("texture")), views)
         for line in ((answers.get("objects") or {}).get("text") or "").splitlines():
             if line.strip().startswith("*"):
                 name = line.strip().lstrip("* ").strip()
                 need("prop", self.inbox.slug(name), "main", f"{name}", "Must look identical in other shots.",
-                     f"{name}, one single object, photographed on a plain neutral grey background with soft even light. "
-                     "Photorealistic product-style reference, no hands, no text.", [])
+                     recipe("prop", name=name), [])
         waits = [n["title"] for n in needs if n["status"] not in ("ready",)]
-        people_refs = []
+        people_refs, shows = [], {}
         for name in people:
             for variant in ("sheet", "back", "profile"):
                 item = next((n for n in needs if n["id"] == f"character:{name}:{variant}"), None)
                 if item and item["token"]:
                     people_refs.append(item["token"])
-        base_refs = ([location_need["token"]] if location_need and location_need["token"] else []) + people_refs
-        who = ", ".join(people) or "no people"
-        scene = (f"Photorealistic still from {self.look}. Place: {a('location')}; preserve geography, materials and light "
-                 f"from any supplied location references. People: {who}; match their supplied identity references. {wardrobe} "
-                 f"Camera: {a('size') or 'medium'} shot, {a('angle') or 'eye level'}. {look}. No text, no captions.")
+                    shows.setdefault(name, []).append(item["token"])
+        place_ref = location_need["token"] if location_need and location_need["token"] else None
+        base_refs = list(dict.fromkeys(([place_ref] if place_ref else []) + people_refs))[:MAX_IMAGE_REFERENCES]
+        number = {token: index + 1 for index, token in enumerate(base_refs)}   # the order the image model sees
+        scene = {"look": self.look, "location": a("location"), "place_image": number.get(place_ref),
+                 "cast": [(name, sorted({number[t] for t in shows.get(name, []) if t in number})) for name in people],
+                 "wardrobe": wardrobe, "size": a("size"), "angle": a("angle"), "summary": a("summary"), "light": look,
+                 "texture": a("texture")}
         optional = plan.get("model") == "MiniMax"
         reason = "Reference-picture models do not need it, but it helps continuity." if optional else \
             "LTX runs from this frame."
         need("frame", slug, "first", "First frame", reason,
-             f"{scene} This is the FIRST frame of the shot, the starting state before anything happens: "
-             f"{a('positions')} {a('facing')} The shot: {a('summary')}", base_refs, optional, waits)
+             recipe("frame", which="first", state=f"{a('positions')} {a('facing')}", **scene),
+             base_refs, optional, waits)
         need("frame", slug, "last", "Last frame", reason.replace("from", "to"),
-             f"{scene} This is the LAST frame of the shot, after the action is complete: {a('end_state')} "
-             f"The shot: {a('summary')}", base_refs, optional, waits)
+             recipe("frame", which="last", state=a("end_state"), **scene), base_refs, optional, waits)
         for item in needs:
             if item["kind"] == "frame":
                 item["handoff"] = self._handoff(shot_id, item["variant"])
@@ -371,7 +475,12 @@ class AssetStudio:
             "and second, where the camera stands, what the frame holds and cuts, where each figure stands against "
             "the background, the plane of focus, the light and the exact instant. Write those decisions as plain "
             "visible description inside the prompt. None of the guidance's headings, reasoning or checks goes into "
-            "the prompt."] if guidance else []
+            "the prompt.",
+            "- Then write the prompt the way the image model's own page in that guidance asks: full sentences in its "
+            "order, each reference image named by its number with what it supplies and what to ignore in it, and a "
+            "photographer's brief (lens, plane of focus, every light with its source, the real surface of skin, cloth "
+            "and walls) in place of quality words. Put a setting you would change in `notes`, not in the prompt.",
+        ] if guidance else []
         lines = [
             f"You are writing the prompt for one reference image for {self.cfg.get('project_blurb') or 'this project'}. "
             "The image is generated by an image model that follows literal visual description and the "
@@ -451,20 +560,16 @@ class AssetStudio:
         suggested = [self._token(v.get("path")) for v in self.variants(library, kind, key).values()]
         refs = self.reference_tokens(refs, list(dict.fromkeys(r for r in suggested if r))[:3])
         wanted = description.strip() or variant.replace("_", " ")
+        shown = list(range(1, len(refs) + 1))
         if kind == "character":
-            prompt = (f"The person in image 1, exactly the same face, hair, build and age: {wanted}. One person only, "
-                      "plain neutral grey background, soft even light, photorealistic, no text.") if refs else \
-                (f"Character identity sheet for {self.look}: {wanted}. One person shown several times "
-                 "on a plain white background: front close-up, front from the waist up, three-quarter views, full "
-                 "profile, view from behind, and three small close-ups with different expressions. Same face, hair, "
-                 "build and clothes in every panel. Even neutral light, no text.")
+            prompt = recipe("view", images=shown, description=wanted) if refs else \
+                recipe("sheet", look=self.look, description=wanted)
         elif kind == "location":
-            prompt = (f"The same place as in the reference image{'s' if len(refs) > 1 else ''}: {wanted}. Empty, no "
-                      "people and no vehicles. Photorealistic film still, natural detail, no text.") if refs else \
-                f"Empty environment plate, no people: {wanted}. Photorealistic film still, natural detail, no text."
+            prompt = recipe("plate", look=self.look, images=shown, vehicles=bool(refs),
+                            where=f"the place shown in the reference image{'s' if len(refs) > 1 else ''}: {wanted}"
+                            if refs else wanted)
         else:
-            prompt = (f"{wanted}, one single object on a plain neutral grey background with soft even light. "
-                      "Photorealistic reference, no hands, no text.")
+            prompt = recipe("prop", name=wanted)
         target_id = f"{kind}:{key}:{variant}"
         mine = self._work().get(target_id) or {}
         title = f"{library['locations'].get(key, {}).get('name', key) if kind == 'location' else key} \u00b7 {variant}"

@@ -45,15 +45,19 @@ DEFAULT_GUIDANCE = {
 }
 MODEL_TEXT = {"LTX": "LTX 2.5 (local ComfyUI)", "MiniMax H3": "MiniMax H3 Ref2VA (local ComfyUI)"}
 # Guidance for the prompt of one still image (a first or last frame, a location view, a character or prop
-# reference). It is kept apart from DEFAULT_GUIDANCE, which lists the video models offered on the Generate page;
-# a project may override it under the same key in its assistant_guidance setting.
+# reference): first what the picture holds (still-prompt-composition), then how to write it for the image model
+# and as a photograph (image-prompting). It is kept apart from DEFAULT_GUIDANCE, which lists the video models
+# offered on the Generate page; a project may override it under the same key in its assistant_guidance setting.
 IMAGE = "Image"
 IMAGE_GUIDANCE = {IMAGE: [".claude/skills/still-prompt-composition/SKILL.md",
-                          ".claude/skills/still-prompt-composition/references/decisions.md"]}
+                          ".claude/skills/still-prompt-composition/references/decisions.md",
+                          ".claude/skills/image-prompting/SKILL.md",
+                          ".claude/skills/image-prompting/references/nano-banana.md",
+                          ".claude/skills/image-prompting/references/photorealism.md"]}
 
 
 def load_image_guidance(project_root, configured=None, shared_root=None) -> list[dict]:
-    """The still-image skill text sent with every request for an image prompt: [{"file", "text"}]."""
+    """The still-image skills' text sent with every request for an image prompt: [{"file", "text"}]."""
     return load_guidance(project_root, IMAGE, {**IMAGE_GUIDANCE, **(configured or {})}, shared_root)
 
 
