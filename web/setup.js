@@ -4,7 +4,8 @@
 "use strict";
 
 const STATUS_TEXT = { ok: "Ready", warning: "Ready, with a note", error: "Needs fixing in ComfyUI", unknown: "Not checked yet" };
-const KIND_NAMES = { image: "image workflow", first_last: "video, first + last frame", first: "video, first frame only",
+const KIND_NAMES = { image: "image workflow", image_text: "Ideogram, text to image", image_edit: "Ideogram, image edit",
+  first_last: "video, first + last frame", first: "video, first frame only",
   first_audio: "music video, first frame and pre-cut soundtrack",
   pictures: "video, reference pictures", fixed: "video, inputs cannot be changed" };
 

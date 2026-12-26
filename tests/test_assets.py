@@ -122,6 +122,34 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(len(thumbnails), 10)
         self.assertEqual(self.studio.library_target("character", "Tom", "new", refs=[])["refs"], [])
 
+    def test_the_chosen_image_model_and_the_references_decide_the_workflow(self):
+        picture(self.root / "in" / "road.png", (90, 120, 90))
+        self.studio.pipeline = Mock()
+        self.studio.pipeline.require.return_value = {
+            "generator": "7", "save_node": "4", "workflow": {}, "api": {
+                "7": {"class_type": "GeminiNanoBanana3", "inputs": {"prompt": "", "seed": 1}},
+                "4": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": "old"}}}}
+        self.studio.director.bridge = Mock(selected="native-window")
+        self.studio.director.stage_jobs = AsyncMock()
+        for engine, refs, role in ((None, ["input:road.png"], "image"), ("nano_banana", [], "image"),
+                                   ("ideogram", [], "image_ideogram"), ("ideogram", ["input:road.png"], "image_ideogram_edit")):
+            with self.subTest(engine=engine, refs=refs):
+                asyncio.run(self.studio.generate(self.shot, "character:Tom:back", 1, refs=refs, engine=engine))
+                self.studio.pipeline.require.assert_called_with(role)
+                asyncio.run(self.studio.generate_library("character", "Tom", "new", "", 1, refs=refs, engine=engine))
+                self.studio.pipeline.require.assert_called_with(role)
+        with Image.open(self.root / "in" / "road.png") as image:
+            self.assertEqual(self.studio._sizes(["input:road.png"]), [image.size])
+
+        ok = {"problems": [], "paid": [], "file": "x.json"}
+        broken = {**ok, "problems": [{"level": "error", "text": "No model.", "fix": "Download it."}]}
+        self.studio.pipeline.check.side_effect = lambda role: {
+            "image": {**ok, "paid": ["GeminiNanoBanana3"]}, "image_ideogram": ok, "image_ideogram_edit": broken}[role]
+        self.assertEqual(self.studio.engines(), [
+            {"id": "nano_banana", "label": "Nano Banana 3", "paid": True, "text_problem": None, "edit_problem": None},
+            {"id": "ideogram", "label": "Ideogram 4.6", "paid": False, "text_problem": None,
+             "edit_problem": "No model. Download it."}])
+
     def test_finished_job_becomes_candidates_and_approval_files_it_in_the_library(self):
         picture(self.root / "out/Director/assets/a_00001_.png", (10, 200, 10))
         job = {"shot_id": self.shot, "need": "character:Tom:back", "params": {"seed": 5, "prompt": "back view"},
@@ -202,6 +230,10 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(first["status"], "missing")
         self.assertEqual(first["refs"][:3], ["library:locations/road/views/front.png", "library:characters/Tom.png",
                                              "library:characters/Tom_back.png"])
+        # the approved object the plan names is a reference of the frame too, and the prompt says which image it is
+        self.assertEqual(first["refs"][3], "library:props/Tom_s_phone.png")
+        self.assertIn("Image 4 shows Tom's phone", first["default_prompt"])
+        self.assertIn("no writing except what the objects shown carry", first["default_prompt"])
         self.studio.adopt(self.shot, "frame:Tom_on_the_road:first", "input:first.png")
         setup = self.studio.setup_images(self.shot)
         self.assertEqual(setup["first"]["token"], "library:frames/Tom_on_the_road/first.png")

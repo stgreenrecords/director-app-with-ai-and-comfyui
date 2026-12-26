@@ -19,6 +19,14 @@ async function openPlan(shotId) {
     const draft = drafts.get("plan", shotId, question.id);
     if (draft !== undefined) { answerOf(question.id).text = draft; queueSave(); }
   }
+  const seconds = drafts.get("plan", shotId, "duration-seconds");
+  const fps = drafts.get("plan", shotId, "duration-fps");
+  if (seconds !== undefined || fps !== undefined) {
+    const answer = answerOf("duration");
+    const timing = planTiming(answer);
+    saveTiming(answer, seconds ?? timing.seconds, fps ?? timing.fps);
+    queueSave();
+  }
   plan.page = plan.bank.topics.find(topic => { const p = plan.data.progress[topic.id]; return p && p.answered < p.of; })?.id || "dependencies";
   $("#plan").hidden = false;
   renderPlan();
@@ -38,7 +46,7 @@ async function flushPlan() {
   plan.timer = null;
   if (!plan.shot) return;
   const view = plan.view;
-  const clear = drafts.checkpoint(document.querySelectorAll("#plan-page textarea"));
+  const clear = drafts.checkpoint(document.querySelectorAll("#plan-page textarea, #plan-page input, #plan-page select"));
   try {
     const saved = await api(`/api/sequence/${plan.shot}/plan`, { answers: plan.data.answers, model: plan.data.model || "" });
     clear();
@@ -92,7 +100,7 @@ function renderPlanPage() {
   const index = topics.findIndex(topic => topic.id === plan.page);
   const topic = topics[index];
   page.append(el("h3", "", `${index + 1}. ${topic.title}`));
-  page.append(el("div", "hint", "Pick an option or write your own answer; the details box is always free text. Answers save as you go."));
+  page.append(el("div", "hint", "Choose an option or enter an answer. Answers save as you go."));
   topic.questions.forEach(question => page.append(questionBlock(question)));
   const foot = el("div", "plan-foot");
   if (index > 0) { const back = el("button", "btn btn-ghost", `‹ ${topics[index - 1].title}`); back.onclick = () => { plan.page = topics[index - 1].id; renderPlan(); }; foot.append(back); }
@@ -108,6 +116,10 @@ function questionBlock(question) {
   const answer = answerOf(question.id);
   block.append(el("div", "qt", question.text));
   if (question.hint) block.append(el("div", "qh", question.hint));
+  if (question.id === "duration") {
+    block.append(timingControls(answer));
+    return block;
+  }
   if (question.type === "single" || question.type === "multi") {
     const options = el("div", "opts");
     (question.options || []).forEach(option => {
@@ -155,6 +167,62 @@ function questionBlock(question) {
   return block;
 }
 
+const PLAN_FPS = ["12", "15", "16", "18", "20", "23.976", "24", "25", "29.97", "30",
+  "48", "50", "59.94", "60", "90", "100", "120"];
+
+function planTiming(answer) {
+  const saved = answer.text || answer.choice[0] || "";
+  const parts = saved.trim().split(/\s*[/@]\s*(?=\d)/);
+  const duration = parts[0].match(/^(\d+(?:[.,]\d+)?)\s*(?:s(?:ec(?:ond)?s?)?\.?|сек(?:унд[аы]?)?\.?|с\.?)?$/i);
+  const rate = (parts[1] ?? parts[0]).match(/^(\d+(?:[.,]\d+)?)\s*(?:fps|кадр(?:ов|а)?\/с)$/i);
+  if (parts.length > 2 || (parts.length === 2 && (!duration || !rate)) || (!duration && !rate)) {
+    return { seconds: "", fps: "", previous: saved };
+  }
+  return { seconds: (duration?.[1] || "").replace(",", "."), fps: (rate?.[1] || "").replace(",", "."),
+    previous: answer.text ? answer.choice.join(", ") : "" };
+}
+
+function saveTiming(answer, seconds, fps) {
+  const previous = planTiming(answer).previous;
+  answer.choice = previous ? [previous] : [];
+  answer.text = [seconds && seconds + " s", fps && fps + " fps"].filter(Boolean).join(" / ");
+}
+
+function timingControls(answer) {
+  const timing = planTiming(answer);
+  const fields = el("div", "plan-timing");
+  const durationLabel = el("label", "", "Duration in seconds");
+  const seconds = el("input");
+  seconds.type = "number";
+  seconds.min = "0.001";
+  seconds.step = "any";
+  seconds.value = timing.seconds;
+  durationLabel.append(seconds);
+
+  const fpsLabel = el("label", "", "Frame rate (FPS)");
+  const fps = el("select");
+  fps.append(new Option("Use workflow FPS", ""));
+  const rates = new Set(PLAN_FPS);
+  if (timing.fps) rates.add(timing.fps);
+  for (const rate of [...rates].sort((a, b) => Number(a) - Number(b))) fps.append(new Option(rate, rate));
+  fps.value = timing.fps;
+  fpsLabel.append(fps);
+  fields.append(durationLabel, fpsLabel);
+
+  const previous = timing.previous || (!answer.text && answer.choice.length && !timing.seconds ? answer.choice.join(", ") : "");
+  if (previous) fields.append(el("div", "qh", "Previous timing note"), el("div", "prev-timing", previous));
+  drafts.bind(seconds, "plan", plan.shot, "duration-seconds");
+  drafts.bind(fps, "plan", plan.shot, "duration-fps");
+  const update = () => {
+    if (!seconds.validity.valid) return;
+    saveTiming(answer, seconds.value, fps.value);
+    queueSave();
+  };
+  seconds.oninput = update;
+  fps.oninput = update;
+  return fields;
+}
+
 function renderDependencies(page) {
   const data = plan.data;
   page.append(el("h3", "", "Dependencies"));
@@ -181,7 +249,7 @@ function renderDependencies(page) {
     const list = el("ul");
     todo.forEach(need => list.append(el("li", "", `${need.kind}: ${need.need} — ${need.note || need.status}`)));
     gaps.append(list);
-    gaps.append(el("div", "hint", "Make the missing images with your Nano Banana workflow in ComfyUI, then file them in reference_images (characters, locations/<place>/views, props) and list them in REFERENCE_LIBRARY.json so later shots reuse them. Director does not start paid image generation."));
+    gaps.append(el("div", "hint", "Make the missing images with an image workflow in ComfyUI, then file them in reference_images (characters, locations/<place>/views, props) and list them in REFERENCE_LIBRARY.json so later shots reuse them. Director does not start paid image generation."));
   }
   page.append(gaps);
 

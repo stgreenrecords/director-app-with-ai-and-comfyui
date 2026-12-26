@@ -648,6 +648,9 @@ class DirectorRegressions(unittest.IsolatedAsyncioTestCase):
         claimed = await self.main.DIRECTOR.claim_native_job("frontend")
         graph = claimed["output"]
         nodes = {node["class_type"]: (node_id, node["inputs"]) for node_id, node in graph.items()}
+        number = self.first.inbox.sequence_shot(source)["number"]
+        prefix = nodes["SaveVideo"][1]["filename_prefix"]
+        self.assertEqual(prefix, f"{self.first.inbox.prefix}/shots/{number:02d}/LTX")
         first = nodes["LoadImage"][1]
         self.assertEqual(first["image"], "opening.png")
         trim_id, trim = nodes["TrimAudioDuration"]

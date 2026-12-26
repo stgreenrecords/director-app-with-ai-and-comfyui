@@ -2265,7 +2265,7 @@
        640,
        360,
        "center",
-       "nearest-exact"
+       "lanczos"
       ]
      },
      {
@@ -2343,7 +2343,7 @@
        640,
        360,
        "center",
-       "nearest-exact"
+       "lanczos"
       ]
      },
      {

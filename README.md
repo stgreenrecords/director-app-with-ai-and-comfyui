@@ -7,10 +7,11 @@ An AI assistant, Claude Code or Codex, works inside Director with you: it challe
 ## What it does
 
 - **Story.** Start from an idea. Bring your own script and shot split, or develop them with the assistant. The idea and the split are challenged against screenwriting practice (`planning-script`), every cut between two shots is checked (`stitching-shots`), and a fresh reader reviews the finished plan for grip and surprise (`story-review`). Craft helpers add decision cards on suspense, light, blocking, performance, voice, design and continuity to story challenges, plan reviews and prompts. Everything stays editable: the whole story and every single shot.
-- **Shots.** Each shot goes through four steps: plan it (a short interview), get its assets ready (characters, places, props, first and last frames, generated or imported into a shared library), generate takes, and pick the final take. Shot Assets and the Library use the bundled Nano Banana 3 workflow by default. You can add, remove, and order up to ten reference images per generation.
+- **Shots.** Each shot goes through four steps: plan it (a short interview), get its assets ready (characters, places, props, first and last frames, generated or imported into a shared library), generate takes, and pick the final take. Shot Assets and the Library let you pick the image model next to **Generate**: Nano Banana 3 (hosted, uses ComfyUI credits) or Ideogram 4.6 (runs on your own graphics card, free). You can add, remove, and order up to ten reference images per generation.
 - **Workflows per shot.** Every shot can use a different ComfyUI workflow and model: LTX from a first and last frame, LTX from a first frame, MiniMax H3 from reference pictures, from a first and last frame, or from a first frame. Director recommends one from the shot's plan and the pictures it has; you can always choose another. A shot's setup (workflow, prompt, images, length, number of takes) is saved with the shot.
 - **Queue.** Queue takes for one shot, or tick several shots and queue them together, each with its own setup. Jobs run through ComfyUI one after another while you keep working.
 - **Take review.** Finished takes are measured (cuts, frozen or soft spans, flicker, faces against character sheets) and can be compared with their prompt beat by beat. These are observations to help you choose, never a verdict.
+- **Match the prompt.** For one shot or for all of them: local models in your ComfyUI describe each take in words, the assistant compares that text with the prompt, and new takes are made, with the prompt corrected when its wording was at fault, until one passes. The take that passed is named. Assistant tokens are spent on text only.
 - **Projects.** Any number of projects, each with its own folder, story, library and takes.
 - **Twenty languages.** Switch the working language at any time; the assistant translates the entire app and your project's texts in one go, with visible progress. Prompts are sent to the models in English.
 - **Your ComfyUI, your account.** Director sends every job through your open ComfyUI window. It holds no API keys and never changes or deletes your workflows or your output.
@@ -58,7 +59,7 @@ The first start opens the guided setup instead of the app.
    | ComfyUI's folders | Reads them from ComfyUI and writes them into Director's settings |
    | Director bridge | Copies the extension into ComfyUI; asks you to restart ComfyUI once |
    | ComfyUI account | Asks whether you are signed in (for paid image models) |
-   | Workflows | Copies the seven workflows into ComfyUI and checks nodes and models |
+   | Workflows | Copies the nine workflows into ComfyUI and checks nodes and models |
    | Face models | Offers a 37 MB download for comparing faces in takes |
    | First project | Asks for a name and a folder |
    | Working language | Asks which language you want |
@@ -73,9 +74,27 @@ Steps that cannot be finished right away (for example model downloads, or restar
 
 1. **Story** page: write the idea, choose how to develop it, have it challenged, write or generate the script and the shot split, answer the points raised, run the story review, then create the shots.
 2. **Sequence** page: your shots in film order. Open a shot: Plan, Assets, Takes, Final.
-3. In **Takes**, press Generate: Director shows the recommended workflow for the shot and why. Choose another if you prefer, write the prompt or let the assistant write it for that model, set length and number of takes, then "Queue takes" or "Save setup".
+3. In **Takes**, press Generate: Director shows the recommended workflow for the shot and why, with the length from the shot plan. A frame workflow is given the shot's frames; a reference workflow is given up to five reference pictures. Choose another workflow if you prefer, write the prompt or let the assistant write it for that model, set the number of takes, then "Queue takes" or "Save setup".
 4. **Queue shots…** on the Sequence page queues several shots at once, each with its saved setup.
 5. Review the takes, mark the ones you like, approve the final take. "Play approved takes" plays the film so far.
+
+### Match the prompt
+
+**Match all shots…** on the Sequence page, or **Run until it matches** in a shot's Takes step, looks for a take whose description matches its prompt:
+
+1. The takes the shot already has are checked first, newest first. A take is described once; later runs reuse what was said about it.
+2. Director measures the take itself: its length, and how far the view moved closer, pulled back or slid. It also checks that the first frame lines up with the last, which catches things that slide or appear while the camera is still, and it looks through every frame for something that shows up for a moment and is gone at the end, such as a flash of light or a stray hand. Such a place is shown to the vision model up close.
+3. A local vision model in ComfyUI describes what happens in eight frames of the take and answers open questions about them, and a local model transcribes what is said. Neither is shown the prompt: a question that names the answer gets it back. The description always has two named parts, **what happens in the take** and **what is said in the take**; it is shown with the take and kept beside the take's review files as `description.json`.
+4. The assistant compares that text with the prompt, beat by beat, and names the cause of each mismatch: the wording, an input image, or the limits of the video model. Only text is sent to it.
+5. When no existing take passes, new takes are made, up to the number you allow. When the wording was the cause, the assistant changes only the responsible sentences and the next take uses the new prompt.
+
+The loop ends when a take passes and names that take: in the table, and in the shot's Takes step, where a click opens it. It also ends when the new takes you allowed are used up, or when three takes in a row went wrong because of an input image, which a new take cannot change.
+
+**Accepted differences.** Some demands of a prompt are beyond a video model. You can tick, for a run, differences that do not matter to you: small writing that need not be readable, sound when nobody speaks (you replace it in the edit), small differences in where things lie. A take that differs only in those ways passes, the beat is marked ACCEPTED, and the take's name carries a star.
+
+Passing is not an approval: the description comes from a small local model that miscounts and misses small things, so look at the take. The shot keeps its own prompt until you press **Use the last prompt for this shot**.
+
+The local models are chosen from ComfyUI's `text_encoders` folder: a Qwen3-VL or Gemma 4 model for the frames and a Gemma 4 "e" model for the sound. Set `describe_vision_model` and `describe_speech_model` in `config.json` to choose others. Without a speech model the loop runs and spoken lines stay unknown.
 
 The **Setup** page shows the project, the connection to ComfyUI, and for each job which workflow is used and whether it is ready.
 
@@ -101,7 +120,7 @@ The assistant's working methods are plain Markdown files in `skills/`. Director 
 | `story-review` | The finished plan is reviewed by a fresh reader, in a new session |
 | `video-prompting` | A prompt is written or diagnosed for LTX or MiniMax H3 |
 | `still-prompt-composition` | An image prompt is written: what the picture holds and where the camera stands |
-| `image-prompting` | An image prompt is written or diagnosed for Nano Banana: reference images, edits, and the photographer's brief that makes it read as a photograph |
+| `image-prompting` | An image prompt is written or diagnosed for Nano Banana or Ideogram 4.6: reference images, edits, and the photographer's brief that makes it read as a photograph |
 
 A project can override a skill by keeping its own copy at `.claude/skills/<name>/` or `.agents/skills/<name>/` inside the project's folder.
 
@@ -146,7 +165,7 @@ Director is a professional film tool. Horror, violence, crime, grief and difficu
 .venv\Scripts\python.exe tests\test_onboarding.py
 ```
 
-Each file in `tests/` runs on its own, without ComfyUI or an assistant.
+Each file in `tests/` runs on its own, without ComfyUI or an assistant. `tests/test_loop.py` covers the loop with stand-ins for both.
 
 ## Layout
 
@@ -155,7 +174,7 @@ Each file in `tests/` runs on its own, without ComfyUI or an assistant.
 | `server/` | The local server (Python, FastAPI) |
 | `web/` | The pages (plain JavaScript) |
 | `bridge/` | The ComfyUI extension |
-| `workflows/` | The six shipped workflows |
+| `workflows/` | The nine shipped workflows |
 | `skills/` | The assistant's skills |
 | `tools/` | The take review tool |
 | `defaults/` | The shot-planning question list |

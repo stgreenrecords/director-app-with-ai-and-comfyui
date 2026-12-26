@@ -362,9 +362,120 @@ function inputThumb(take, input) {
   return box;
 }
 
+// ---------------------------------------------------------------- loop: retake until the description matches
+/* A local model in ComfyUI describes each take in words and the assistant compares that text with the prompt; when
+   the wording caused a mismatch it is changed and a new take is made. The server keeps the rounds; this draws them. */
+const loops = {};
+async function refreshLoop(key) {
+  try { loops[key] = await api(`/api/sequence/${key}/loop`); } catch { return; }
+  paintLoop(key);
+}
+async function loopAction(key, body) {
+  try { loops[key] = await api(`/api/sequence/${key}/loop`, body); paintLoop(key); pollQueue(); }
+  catch (error) { toast(error.message, "err"); }
+}
+function paintLoop(key) {
+  const box = $("#loop-box");
+  if (!box || box.dataset.shot !== key) return;
+  const view = loops[key];
+  const open = new Set([...box.querySelectorAll("details[open]")].map(node => node.dataset.round));
+  const head = el("div", "loop-head");
+  head.append(el("strong", "", "Match the prompt"));
+  const note = el("span", "hint", "Each take is described on this computer by a local model, and the assistant compares that text with the prompt. When the wording is at fault it is changed and a new take is made. A stop is not an approval: look at the take yourself.");
+  if (!view) { box.replaceChildren(head, note); return; }
+  const state = view.state;
+  const running = state?.status === "running";
+  const controls = el("div", "loop-controls");
+  if (!view.ready) controls.append(el("span", "blocked", view.problem));
+  else if (running) {
+    controls.append(el("span", "chip", `Take ${state.rounds.length}`), el("span", "", state.step || "working"));
+    const stop = el("button", "btn btn-sm", "Stop");
+    stop.onclick = () => loopAction(key, { action: "stop" });
+    controls.append(stop);
+  } else {
+    const rounds = el("select", "move-select");
+    [0, 4, 8, 12, 20].forEach(n => { const option = el("option", "", n ? `Up to ${n} new takes` : "Check existing takes only"); option.value = n; rounds.append(option); });
+    rounds.value = localStorage.getItem("loop.new_takes") || 8;
+    const first = el("select", "move-select");
+    [["existing", "Check the takes this shot has first"], ["shot", "Check its takes against the shot's prompt as it is now"], ["shot_again", "Describe its takes again and check them against the shot's prompt as it is now"], ["recheck", "Describe and check its takes again"], ["new", "Start with a new take"]].forEach(([value, label]) => { const option = el("option", "", label); option.value = value; first.append(option); });
+    const allow = loopAllowances();
+    allow.describe(view.allowances);
+    const go = el("button", "btn btn-sm btn-gen", "Run until it matches");
+    go.disabled = !$("#assistant").value;
+    go.title = "Tokens are spent only on comparing text. Takes are generated and described by local models in your ComfyUI window.";
+    go.onclick = () => { localStorage.setItem("loop.new_takes", rounds.value);
+      loopAction(key, { action: "start", provider: $("#assistant").value, new_takes: Number(rounds.value), first: first.value, allow: allow.value() }); };
+    controls.append(rounds, first, go, allow.box);
+  }
+  const parts = [head, note, controls];
+  if (state && !running) {
+    const end = el("div", `loop-end loop-${state.status}`);
+    end.append(el("strong", "", { matched: "A take passed", limit: "No take passed", not_prompt: "An input image is at fault",
+      stopped: "Stopped", error: "Stopped by an error" }[state.status] || state.status));
+    if (view.passed) {
+      const passed = el("button", "btn btn-sm btn-gen", view.passed.name);
+      passed.title = "The take that passed the check. Open it and look: passing is not an approval.";
+      passed.disabled = !view.passed.sha256;
+      passed.onclick = () => openReview(view.passed.sha256);
+      end.append(passed);
+    }
+    end.append(el("span", "", state.error || state.reason || ""));
+    if (state.allow?.length) end.append(el("span", "hint", `Differences accepted in this run: ${state.allow.map(key => LOOP_ALLOW[key] || key).join("; ")}.`));
+    const last = [...state.rounds].reverse().find(round => round.prompt);
+    if (last && state.rounds.some(round => round.because) && !state.adopted) {
+      const adopt = el("button", "btn btn-sm", "Use the last prompt for this shot");
+      adopt.title = "Saves the loop's last prompt as this shot's prompt. Until then the shot keeps the prompt it had.";
+      adopt.onclick = () => loopAction(key, { action: "adopt" });
+      end.append(adopt);
+    }
+    if (state.adopted) end.append(el("span", "hint", "The last prompt is now this shot's prompt."));
+    parts.push(end);
+  }
+  for (const round of state?.rounds || []) {
+    const beats = round.match?.beats || [];
+    const wrong = beats.filter(beat => beat.status === "MISMATCH").length;
+    const accepted = beats.filter(beat => beat.status === "ACCEPTED").length;
+    const item = el("details", "loop-round");
+    item.dataset.round = round.round;
+    item.open = open.has(String(round.round));
+    const line = el("summary", "");
+    line.append(el("strong", "", `Take ${round.round}`), el("span", "hint", round.take ? round.take.split("/").pop() + (round.reused ? " (existing take)" : " (new take)") : "take not made yet"));
+    if (round.match) line.append(el("span", wrong ? "chip chip-warn" : round.result === "passed" ? "chip chip-ok" : "chip",
+      wrong ? `${wrong} mismatch(es)` : round.result === "passed" ? (accepted ? `passed, ${accepted} difference(s) accepted` : "passed") : "too little to tell"));
+    item.append(line);
+    if (round.because) item.append(el("p", "loop-changed", `Prompt changed for this round: ${round.because}`));
+    if (round.match?.summary) item.append(el("p", "", round.match.summary));
+    if (beats.length) {
+      const list = el("ul", "loop-beats");
+      for (const beat of beats) {
+        const row = el("li", `beat-${beat.status.toLowerCase()}`);
+        row.append(el("span", "chip", beat.status + (beat.cause ? ` · ${beat.cause}` : "")), el("strong", "", beat.beat), el("span", "", beat.observed));
+        list.append(row);
+      }
+      item.append(list);
+    }
+    for (const defect of round.match?.defects || []) item.append(el("p", "hint", `Defect reported: ${defect}`));
+    for (const [title, text] of [["What happens in the take", round.happens], ["What is said in the take", round.said], ["Camera", round.camera]]) {
+      if (!text) continue;
+      const part = el("div", "loop-said");
+      part.append(el("strong", "", title), el("pre", "", text));
+      item.append(part);
+    }
+    for (const [title, text] of [["Everything the local models reported", round.evidence], ["Prompt of this round", round.prompt]]) {
+      if (!text) continue;
+      const more = el("details", "loop-text");
+      more.append(el("summary", "", title), el("pre", "", text));
+      item.append(more);
+    }
+    parts.push(item);
+  }
+  box.replaceChildren(...parts);
+}
+setInterval(() => { const box = $("#loop-box"); if (box && document.visibilityState === "visible") refreshLoop(box.dataset.shot); }, 6000);
+
 function renderShot(shot) {
   const main = $("#main");
-  [...main.querySelectorAll(".shot-head, .shot-note, .setup")].forEach(node => node.remove());
+  [...main.querySelectorAll(".shot-head, .shot-note, .setup, .loop-box")].forEach(node => node.remove());
   state.order = [];
   if (!shot) return;
   const all = () => shot.setups.flatMap(setup => setup.takes.filter(visible).map(take => take.sha256));
@@ -392,6 +503,14 @@ function renderShot(shot) {
   hide.onclick = () => act("/api/takes/hide", { takes: targets(), hidden: !hiding }, () => { clearPicked(state.picked); render(); });
   head.append(hide);
   main.append(head);
+  if (shot.kind === "shot") {
+    const box = el("div", "loop-box");
+    box.id = "loop-box";
+    box.dataset.shot = shot.key;
+    main.append(box);
+    paintLoop(shot.key);
+    if (!loops[shot.key]) refreshLoop(shot.key);
+  }
   let shown = 0;
   for (const setup of shot.setups) {
     const takes = sorted(setup.takes.filter(visible));

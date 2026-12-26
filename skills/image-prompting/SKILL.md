@@ -1,6 +1,6 @@
 ---
 name: image-prompting
-description: Write or revise the generation prompt for one still image for Nano Banana, the Gemini image model behind Director's image workflow - a character sheet or view, a prop reference, an empty location plate, a first or last frame, or an edit of an existing image - so that it reads as a photograph taken on a film set and not as a render. Use whenever Director asks for an image prompt, when a generated image looks artificial or ignored its reference images and the prompt must be diagnosed, and after still-prompt-composition has decided what the picture holds.
+description: Write or revise the generation prompt for one still image for the image models Director uses, Nano Banana (hosted) and Ideogram 4.6 (local) - a character sheet or view, a prop reference, an empty location plate, a first or last frame, or an edit of an existing image - so that it reads as a photograph taken on a film set and not as a render. Use whenever Director asks for an image prompt, when a generated image looks artificial or ignored its reference images and the prompt must be diagnosed, and after still-prompt-composition has decided what the picture holds.
 ---
 
 # Image prompting
@@ -10,6 +10,7 @@ One prompt describes one still image for the image model. It is written from wha
 Read before writing:
 
 - Nano Banana: [references/nano-banana.md](references/nano-banana.md), how the model reads a prompt, reference images, edits, the prompt for each kind of asset, and the failures seen most.
+- Ideogram 4.6, when it is the image model picked: [references/ideogram.md](references/ideogram.md), the same questions for the local model, which has one workflow for a prompt alone and one for changing an existing picture.
 - The photograph: [references/photorealism.md](references/photorealism.md), the brief that makes an image read as a photograph.
 
 What the picture holds and where the camera stands is decided with still-prompt-composition. This skill turns those decisions into text the model follows.

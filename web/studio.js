@@ -165,7 +165,10 @@ async function renderBoard(main) {
   const play = el("button", "btn btn-ghost", "▶ Play approved takes");
   play.disabled = !sequenceShots().some(view => view.approved_take);
   play.onclick = playSequence;
-  top.append(add, many, play, exportButton());
+  const match = el("button", "btn", "Match all shots…");
+  match.title = "For every shot, find a take whose description matches its prompt; new takes are made until one does";
+  match.onclick = matchShots;
+  top.append(add, many, match, play, exportButton());
   holder.append(top);
   holder.append(el("p", "hint", "Your shots in the order of the film. Each shot goes through four steps: plan it, get its assets ready, generate and pick takes, and approve the final take."));
   const list = el("div", "board");
@@ -368,7 +371,7 @@ function paintAssets(data, holder) {
     holder.append(box);
     return;
   }
-  holder.append(el("p", "hint", `Everything this shot needs, worked out from its plan. ${data.ready} of ${data.total} ready. Generate what is missing here: images are made with Nano Banana through your ComfyUI window and use its credits. Approving an image files it in the library for every later shot.`));
+  holder.append(el("p", "hint", `Everything this shot needs, worked out from its plan. ${data.ready} of ${data.total} ready. Generate what is missing here: images are made through your ComfyUI window with the image model you pick. Approving an image files it in the library for every later shot.`));
   if (!data.client.connected) {
     const warn = el("div", "box warn-box");
     warn.append(el("strong", "", "ComfyUI is not connected"), el("p", "hint", "Open ComfyUI, sign in and keep its window visible. Image generation runs through that window."));
@@ -444,6 +447,37 @@ function imageReferences(limit, suggested, override = null, save = () => {}) {
   return { element, value, suggest: refs => { suggested = refs; paint(); } };
 }
 
+/* The image model for the next generation. One choice for the whole app, remembered in this browser. Ideogram has two
+   workflows; which one runs follows from whether there are reference images. */
+function imageEngine(engines = [], references, changed) {
+  const select = el("select", "move-select image-engine");
+  select.setAttribute("aria-label", "Image model");
+  select.title = "Image model";
+  engines.forEach(engine => { const option = el("option", "", engine.label); option.value = engine.id; select.append(option); });
+  select.hidden = !engines.length;
+  const note = el("div", "hint");
+  const current = () => engines.find(engine => engine.id === localStorage.getItem("studio.imageEngine")) || engines[0];
+  const problem = () => references().length ? current()?.edit_problem : current()?.text_problem;
+  select.sync = () => {
+    const engine = current();
+    if (!engine) { changed(); return; }
+    select.value = engine.id;
+    const wrong = problem();
+    note.className = `image-engine-note ${wrong ? "blocked" : "hint"}`;
+    note.textContent = wrong ? `${engine.label} is not ready. ${wrong}`
+      : engine.paid ? "Uses your ComfyUI credits."
+      : engine.id !== "ideogram" ? "Runs on your computer and uses no credits."
+      : references().length ? "Runs on your computer and uses no credits. Image 1 is the picture being changed; the others are references."
+      : "Runs on your computer and uses no credits. The picture is made from the prompt alone.";
+    changed();
+  };
+  select.onchange = () => {
+    localStorage.setItem("studio.imageEngine", select.value);
+    document.querySelectorAll(".image-engine").forEach(other => other.sync());
+  };
+  return { select, note, problem, value: () => current()?.id, sync: select.sync };
+}
+
 function assetCard(data, need) {
   const shotKey = data.shot_id;
   const call = async (path, body) => {
@@ -507,15 +541,19 @@ function assetCard(data, need) {
   const refs = imageReferences(data.reference_limit, need.refs, studio.referenceDrafts.get(referenceKey), selection => {
     if (selection === null) studio.referenceDrafts.delete(referenceKey);
     else studio.referenceDrafts.set(referenceKey, selection);
+    engine.sync();
   });
   const waiting = need.waits.length > 0 && need.status !== "ready";
-  generate.disabled = waiting || !data.client.connected || studio.busyNeed === need.id;
-  generate.title = waiting ? "Get the assets it waits for ready first" : "Generate through your ComfyUI window using ComfyUI credits.";
+  const engine = imageEngine(data.engines, refs.value, () => {
+    generate.disabled = waiting || !data.client.connected || studio.busyNeed === need.id || !!engine.problem();
+    generate.title = waiting ? "Get the assets it waits for ready first" : "Generate through your ComfyUI window.";
+  });
+  engine.sync();
   generate.onclick = async () => {
     studio.busyNeed = need.id;
     generate.disabled = true;
     try {
-      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, { need: need.id, count: Number(count.value), prompt: editor.value, refs: refs.value(), provider: $("#assistant").value });
+      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, { need: need.id, count: Number(count.value), prompt: editor.value, refs: refs.value(), engine: engine.value(), provider: $("#assistant").value });
       toast(`${fresh.queued} image(s) queued`, "ok");
       studio.assetsPrint = "";
       pollQueue();
@@ -536,7 +574,7 @@ function assetCard(data, need) {
     write.textContent = `Asking ${providerLabel()}…`;
     try {
       const result = await api("/api/assets/write", { provider: $("#assistant").value, shot_id: shotKey, need: need.id,
-        current: editor.value, refs: refs.value() });
+        current: editor.value, refs: refs.value(), engine: engine.value() });
       editor.value = result.prompt;
       drafts.save(editor);
       editor.hidden = false;
@@ -550,7 +588,7 @@ function assetCard(data, need) {
     write.disabled = false;
     write.textContent = `Write prompt with ${providerLabel()}`;
   };
-  controls.append(count, generate, edit, write, choose);
+  controls.append(engine.select, count, generate, edit, write, choose);
   if (need.handoff && need.status !== "ready") {
     const hand = el("button", "btn btn-sm btn-ghost", `Use the ${need.handoff.frame} frame of shot ${need.handoff.shot}`);
     hand.title = `From its approved take ${need.handoff.take}. Optional: it makes the two shots join exactly.`;
@@ -572,9 +610,9 @@ function assetCard(data, need) {
   }
   if (need.status === "ready" && !need.candidates.length && !running.length) {
     const more = el("details", "asset-more");
-    more.append(el("summary", "", "Change or make another version"), refs.element, controls, editor, notes);
+    more.append(el("summary", "", "Change or make another version"), refs.element, controls, engine.note, editor, notes);
     body.append(more);
-  } else body.append(refs.element, controls, editor, notes);
+  } else body.append(refs.element, controls, engine.note, editor, notes);
   card.append(body);
   return card;
 }
@@ -596,8 +634,8 @@ async function refreshLibrary(holder) {
   const print = JSON.stringify(data);
   const form = studio.libraryForm && holder.querySelector(".lib-form");
   if (form) {
-    form.querySelector(".btn-gen").disabled = !!form.dataset.generating || !data.client.connected;
-    form.querySelector(".blocked").hidden = data.client.connected;
+    form.querySelector(".btn-gen").disabled = !!form.dataset.generating || !data.client.connected || !!form.dataset.engineProblem;
+    form.querySelector(".offline").hidden = data.client.connected;
   } else if (print !== studio.libraryPrint) {
     studio.libraryPrint = print;
     paintLibrary(data, holder);
@@ -635,10 +673,10 @@ function variantForm(data, holder, preset) {
       [item.name, item.key].some(candidate => candidate.toLowerCase() === name));
     return [...new Set((existing?.variants || []).map(item => item.token).filter(Boolean))].slice(0, 3);
   };
-  const refs = imageReferences(data.reference_limit, suggestions());
-  asset.oninput = kind.onchange = () => refs.suggest(suggestions());
+  const refs = imageReferences(data.reference_limit, suggestions(), null, () => engine.sync());
+  asset.oninput = kind.onchange = () => { refs.suggest(suggestions()); engine.sync(); };
   const fields = () => ({ kind: kind.value, asset: asset.value.trim(), variant: variant.value.trim(),
-    description: description.value.trim(), refs: refs.value() });
+    description: description.value.trim(), refs: refs.value(), engine: engine.value() });
   const count = el("select", "move-select");
   [1, 2, 4, 8].forEach(n => { const option = el("option", "", `${n} variant${n > 1 ? "s" : ""}`); option.value = n; count.append(option); });
   count.value = localStorage.getItem("studio.variants") || 4;
@@ -664,8 +702,13 @@ function variantForm(data, holder, preset) {
     write.textContent = `Write prompt with ${providerLabel()}`;
   };
   const generate = el("button", "btn btn-sm btn-gen", "Generate");
-  generate.disabled = !data.client.connected;
-  generate.title = "Generate through your ComfyUI window using ComfyUI credits.";
+  generate.title = "Generate through your ComfyUI window.";
+  const engine = imageEngine(data.engines, refs.value, () => {
+    if (engine.problem()) form.dataset.engineProblem = "1";
+    else delete form.dataset.engineProblem;
+    generate.disabled = !!form.dataset.generating || !data.client.connected || !!engine.problem();
+  });
+  engine.sync();
   generate.onclick = async () => {
     const f = check();
     if (!f) return;
@@ -686,13 +729,13 @@ function variantForm(data, holder, preset) {
   const cancel = el("button", "btn btn-sm btn-ghost", "Cancel");
   cancel.onclick = () => { studio.libraryForm = null; studio.libraryPrint = ""; refreshLibrary(holder); };
   const row = el("div", "asset-controls");
-  row.append(count, generate, show, write, cancel);
+  row.append(engine.select, count, generate, show, write, cancel);
   const grid = el("div", "lib-form-grid");
   grid.append(kind, asset, variant);
-  const disconnected = el("div", "blocked", "ComfyUI is not connected. Open it and sign in to generate.");
+  const disconnected = el("div", "blocked offline", "ComfyUI is not connected. Open it and sign in to generate.");
   disconnected.hidden = data.client.connected;
   form.append(el("strong", "", preset ? `New variant of ${preset.name}` : "New asset"), grid, description,
-    refs.element, row, promptBox, notes, disconnected);
+    refs.element, row, engine.note, promptBox, notes, disconnected);
   return form;
 }
 
@@ -839,6 +882,98 @@ async function queueShots() {
   };
   document.body.append(dialog);
   dialog.showModal();
+}
+
+// ---------------------------------------------------------------- match every shot to its prompt
+/* One table for the whole sequence: where each shot's loop stands and which take passed. The loops run on the
+   server; this dialog starts them, stops them and shows the result. Passing is not an approval. */
+/* Differences the director may accept for a run of the check; the server holds the full sentence for each key. */
+const LOOP_ALLOW = { small_text: "Small writing need not be readable", sound: "Sound does not count when nobody speaks",
+  placement: "Small differences in placement do not count" };
+function loopAllowances() {
+  const box = el("div", "loop-allow");
+  box.append(el("span", "hint", "Accept these differences:"));
+  const saved = new Set(JSON.parse(localStorage.getItem("loop.allow") || "[]"));
+  const ticks = Object.entries(LOOP_ALLOW).map(([key, label]) => {
+    const line = el("label", "loop-tick");
+    const tick = el("input");
+    tick.type = "checkbox";
+    tick.checked = saved.has(key);
+    tick.onchange = () => localStorage.setItem("loop.allow", JSON.stringify(value()));
+    line.append(tick, el("span", "", label));
+    box.append(line);
+    return [key, tick];
+  });
+  const value = () => ticks.filter(([, tick]) => tick.checked).map(([key]) => key);
+  return { box, value, describe: titles => ticks.forEach(([key, tick]) => { tick.parentElement.title = titles?.[key] || ""; }) };
+}
+const LOOP_STATE = { running: "working", matched: "a take passed", limit: "no take passed", not_prompt: "an input image is at fault",
+  stopped: "stopped", error: "stopped by an error" };
+async function matchShots() {
+  const dialog = el("dialog", "dlg ask queue-shots match-shots");
+  const head = el("div", "dlg-head");
+  const close = el("button", "x", "×");
+  close.type = "button";
+  head.append(el("h3", "", "Match all shots"), close);
+  const note = el("p", "ask-text", "For each shot Director checks the takes it has, newest first: a local model in ComfyUI describes the take and the assistant compares that text with the prompt. When no take passes, new takes are made, with the prompt corrected when the wording was at fault. The first take that passes is named here. Passing is not an approval: look at the take yourself.");
+  const list = el("div", "qs-list");
+  const total = el("span", "hint");
+  const foot = el("div", "dlg-foot");
+  const cap = el("select", "move-select");
+  [0, 4, 8, 12, 20].forEach(n => { const option = el("option", "", n ? `Up to ${n} new takes per shot` : "Check existing takes only"); option.value = n; cap.append(option); });
+  cap.value = localStorage.getItem("loop.new_takes") || 8;
+  const allow = loopAllowances();
+  const stop = el("button", "btn btn-ghost", "Stop all");
+  stop.type = "button";
+  const go = el("button", "btn btn-gen", "Run for all shots");
+  go.type = "button";
+  let timer = null;
+  const paint = data => {
+    list.replaceChildren(...data.shots.map(shot => {
+      const row = el("div", "qs-row match-row");
+      const text = el("span", "qs-name");
+      const state = shot.status ? LOOP_STATE[shot.status] || shot.status : "not checked yet";
+      text.append(el("strong", "", `${shot.number} · ${shot.name}`),
+        el("span", "hint", shot.status === "running" ? `${state}: ${shot.step || ""}` : shot.status === "matched" ? state : `${state}${shot.reason && shot.status !== "limit" ? ": " + shot.reason : ""}`));
+      const passed = el("span", shot.passed ? "chip chip-ok" : "chip", shot.passed ? shot.passed.name : shot.status === "running" ? `take ${shot.rounds}` : "none");
+      passed.title = shot.passed ? "The take that passed the check" + (shot.allow.length ? `, with these differences accepted: ${shot.allow.map(key => LOOP_ALLOW[key] || key).join("; ")}` : "") : "";
+      if (shot.passed && shot.allow.length) passed.textContent += " *";
+      row.append(text, passed);
+      if (shot.passed?.sha256) { row.classList.add("link"); row.onclick = () => { finish(); go_to_take(shot.id, shot.passed.sha256); }; }
+      return row;
+    }));
+    allow.describe(data.allowances);
+    const done = data.shots.filter(shot => shot.passed).length;
+    const working = data.shots.filter(shot => shot.status === "running").length;
+    total.textContent = `${done} of ${data.shots.length} shots have a take that passed` + (working ? `, ${working} working` : "");
+    go.disabled = !data.ready || !data.client.connected || !$("#assistant").value;
+    go.textContent = !data.ready ? "No local model to describe takes" : !data.client.connected ? "ComfyUI window not connected" : "Run for all shots";
+    go.title = data.problem || "";
+    stop.disabled = !working;
+  };
+  const refresh = async () => { try { paint(await api("/api/loops")); } catch { /* keep the last table */ } };
+  const finish = () => { clearInterval(timer); dialog.close(); dialog.remove(); };
+  const go_to_take = (shot, sha) => { go("shot", shot, "takes"); openReview(sha); };
+  close.onclick = finish;
+  dialog.addEventListener("cancel", event => { event.preventDefault(); finish(); });
+  go.onclick = async () => {
+    go.disabled = true;
+    localStorage.setItem("loop.new_takes", cap.value);
+    try {
+      const result = await api("/api/loops/start", { provider: $("#assistant").value, new_takes: Number(cap.value), allow: allow.value() });
+      toast(`The check started for ${result.started.length} shot(s).`, "ok");
+      result.skipped.filter(item => !/already/.test(item.why)).forEach(item => toast(`${item.shot}: ${item.why}`, "err"));
+      pollQueue();
+    } catch (error) { toast(error.message, "err"); }
+    refresh();
+  };
+  stop.onclick = async () => { try { await api("/api/loops/stop", {}); } catch (error) { toast(error.message, "err"); } refresh(); };
+  foot.append(total, el("span", "grow"), cap, stop, go);
+  dialog.append(head, note, allow.box, list, foot);
+  document.body.append(dialog);
+  dialog.showModal();
+  await refresh();
+  timer = setInterval(refresh, 6000);
 }
 
 // ---------------------------------------------------------------- queue view

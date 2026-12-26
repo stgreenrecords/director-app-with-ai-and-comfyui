@@ -107,6 +107,89 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(report["paid"], ["GeminiImage2Node"])
         self.assertTrue(all(wire["ok"] for wire in report["wires"]))
 
+    IDEOGRAM_INFO = {**INFO, **{kind: {"input": {}} for kind in (
+        "LoraLoader", "PrimitiveStringMultiline", "PrimitiveBoolean", "ComfySwitchNode", "CLIPTextEncode", "KSamplerSelect",
+        "BasicGuider", "SamplerCustomAdvanced", "VAEDecode", "EmptyFlux2LatentImage", "PreviewAny",
+        "GetImageSize", "Ideogram46Snapback", "UNETLoader", "CLIPLoader", "VAELoader", "ResizeImageMaskNode")},
+        "PrimitiveStringMultiline": {"input": {"required": {"value": ["STRING", {}]}}},
+        "RandomNoise": {"input": {"required": {"noise_seed": ["INT", {"control_after_generate": True}]}}},
+        "Ideogram4Scheduler": {"input": {"required": {"steps": ["INT", {}], "width": ["INT", {}], "height": ["INT", {}]}}},
+        "ResolutionSelector": {"input": {"required": {"aspect_ratio": ["COMBO", {}], "megapixels": ["FLOAT", {}]}}},
+        "ReferenceMultiLatent": {"input": {"required": {"positive": ["CONDITIONING", {}]}}},
+        "Ideogram46MagicPrompt": {"input": {"required": {"clip": ["CLIP", {}], "prompt": ["STRING", {}],
+                                                         "seed": ["INT", {"control_after_generate": True}]}}}}
+
+    def ideogram(self, role):
+        flow = pipeline.Pipeline({"workflows_dir": str(self.dir)}, Comfy(self.IDEOGRAM_INFO))
+        report = flow.check(role)
+        self.assertEqual((report["status"], report["paid"]), ("ok", []), report["problems"])
+        return flow, flow.require(role)
+
+    def test_ideogram_makes_a_picture_from_text_alone(self):
+        flow, loaded = self.ideogram("image_ideogram")
+        self.assertEqual(flow.kind_of(loaded["file"]), "image_text")
+        request = pipeline.set_image_request(loaded["api"], loaded["generator"], "a wet road", [], 9, "1:1", "P/x", loaded["save_node"])
+        by_class = {n["class_type"]: n["inputs"] for n in request.values()}
+        self.assertEqual(by_class["PrimitiveStringMultiline"]["value"], "a wet road")
+        self.assertEqual((by_class["RandomNoise"]["noise_seed"], by_class["Ideogram46MagicPrompt"]["seed"]), (9, 9))
+        self.assertEqual(by_class["ResolutionSelector"]["aspect_ratio"], "1:1 (Square)")
+        self.assertEqual(by_class["SaveImage"]["filename_prefix"], "P/x")
+        self.assertFalse(dangling_links(request))
+        with self.assertRaisesRegex(ValueError, "no reference images"):
+            pipeline.set_image_request(loaded["api"], loaded["generator"], "x", ["a.png"], 9, "1:1", "P/x", loaded["save_node"])
+
+    def test_ideogram_edit_gives_every_reference_to_both_nodes_in_order(self):
+        flow, loaded = self.ideogram("image_ideogram_edit")
+        self.assertEqual(flow.kind_of(loaded["file"]), "image_edit")
+
+        def make(names, sizes, aspect):
+            request = pipeline.set_image_request(loaded["api"], loaded["generator"], "at night", names, 3, aspect, "P/x",
+                                                 loaded["save_node"], sizes)
+            self.assertFalse(dangling_links(request))
+            by_class = {n["class_type"]: n["inputs"] for n in request.values()}
+
+            def files(inputs):
+                scaled = [request[inputs[key][0]]["inputs"] for key in sorted(
+                    (k for k in inputs if k.startswith("images.")), key=pipeline.natural)]
+                return [request[item["image"][0]]["inputs"]["image"] for item in scaled], \
+                    [(item["width"], item["height"]) for item in scaled]
+            seen, sent = files(by_class["Ideogram46MagicPrompt"]), files(by_class["ReferenceMultiLatent"])
+            self.assertEqual(seen, sent)
+            self.assertEqual(seen[0], names)
+            self.assertEqual(sorted(n["inputs"]["image"] for n in request.values() if n["class_type"] == "LoadImage"), sorted(names))
+            return request, by_class, seen[1]
+
+        # a 4K picture of the wanted shape is scaled down and keeps its shape; what did not change is restored from it
+        request, by_class, sizes = make(["road.png"], [(3840, 2160)], "16:9")
+        self.assertEqual(sizes, [(1920, 1088)])
+        self.assertEqual(request[by_class["Ideogram46Snapback"]["reference"][0]]["inputs"]["width"], 1920)
+        self.assertNotIn("EmptyFlux2LatentImage", by_class)
+        # another shape: the new picture gets its own canvas
+        names = [f"ref_{i}.png" for i in range(10, 0, -1)]
+        request, by_class, sizes = make(names, [(2048, 2048)] * 10, "16:9")
+        self.assertEqual(sizes, [(1440, 1440)] + [(1024, 1024)] * 9)
+        canvas = by_class["EmptyFlux2LatentImage"]
+        self.assertEqual(request[by_class["SamplerCustomAdvanced"]["latent_image"][0]]["inputs"], canvas)
+        self.assertEqual((canvas["width"], canvas["height"]), (1920, 1088))
+        self.assertEqual((by_class["Ideogram4Scheduler"]["width"], by_class["Ideogram4Scheduler"]["height"]), (1920, 1088))
+        # a small picture is not enlarged, and the result does not come out as small as it
+        _, by_class, sizes = make(["thumb.png"], [(640, 360)], "16:9")
+        self.assertEqual(sizes, [(640, 352)])
+        self.assertIn("EmptyFlux2LatentImage", by_class)
+        with self.assertRaisesRegex(ValueError, "at least one reference image"):
+            make([], [], "16:9")
+
+    def test_an_ideogram_workflow_is_refused_for_the_wrong_job(self):
+        flow = pipeline.Pipeline({"workflows_dir": str(self.dir)}, Comfy(self.IDEOGRAM_INFO), {
+            "image_ideogram": pipeline.IDEOGRAM_EDIT_WORKFLOW, "image_ideogram_edit": pipeline.IDEOGRAM_WORKFLOW})
+        for role in ("image_ideogram", "image_ideogram_edit"):
+            self.assertIn("does not have what", flow.check(role)["problems"][0]["text"])
+        self.assertEqual([pipeline.image_role(*choice) for choice in (
+            (None, 2), ("nano_banana", 0), ("ideogram", 0), ("ideogram", 1))],
+            ["image", "image", "image_ideogram", "image_ideogram_edit"])
+        with self.assertRaises(ValueError):
+            pipeline.image_role("other", 0)
+
     def test_bundled_nano_banana_3_accepts_zero_one_or_ten_native_references(self):
         info = {**INFO, "GeminiNanoBanana3": {"api_node": True, "input": {"required": {
             "images": ["COMFY_AUTOGROW_V3", {}], "prompt": ["STRING", {}],
@@ -187,6 +270,11 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(pictures["role"], "video_minimax")
         self.assertIn("LTX takes no reference pictures", pictures["why"])
         self.assertEqual(pipeline.recommend(True, False, 2, None, every)["role"], "video_minimax")   # refs and no frame pair
+        # a plan that names LTX is followed as soon as its first frame exists, whatever references made that frame
+        planned = pipeline.recommend(True, False, 2, "LTX", every)
+        self.assertEqual(planned["role"], "video_ltx_first")
+        self.assertIn("already used to make it", planned["why"])
+        self.assertEqual(pipeline.recommend(True, False, 2, "MiniMax", every)["role"], "video_minimax")
         self.assertEqual(pipeline.recommend(False, False, 0, None, every)["role"], None)
         fallback = pipeline.recommend(True, True, 0, "MiniMax", {"video_ltx": True})
         self.assertEqual((fallback["role"], fallback["fallback"]), ("video_ltx", True))

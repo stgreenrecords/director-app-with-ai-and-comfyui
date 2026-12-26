@@ -306,7 +306,7 @@ TERMS = ["shot", "take", "sequence", "story", "script", "shot split", "cut", "jo
          "last frame", "library", "asset", "queue", "setup", "workflow", "prompt", "plan", "review", "challenge", "idea",
          "logline", "candidate", "point", "pull", "project", "assistant", "director", "unsorted", "reference image"]
 KEEP = ("Do not translate or transliterate: names of people and characters; names of products and models (Director, "
-        "ComfyUI, Codex, Claude Code, LTX, MiniMax, Nano Banana, Gemini); file names, paths and code; numbers; tags in "
+        "ComfyUI, Codex, Claude Code, LTX, MiniMax, Nano Banana, Gemini, Ideogram); file names, paths and code; numbers; tags in "
         "angle brackets such as <Subject 1>.")
 
 

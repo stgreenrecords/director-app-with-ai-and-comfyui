@@ -12,6 +12,7 @@ Use the [director-onboarding](skills/director-onboarding/SKILL.md) skill. Normal
 - **Generation goes through the person's ComfyUI window.** Never add an API key client, never ask for or store credentials, never submit jobs to ComfyUI directly from the server.
 - **Director never edits the person's workflow files and never moves or deletes ComfyUI output.**
 - **Everything is done inside Director.** Do not send the person to ComfyUI or to a folder for something Director should do. Use Director's own dialogs; never the browser's `prompt`, `confirm` or `alert`.
+- **A take is described locally and compared as text.** In the "Match the prompt" loop the local models never see the prompt or an expected answer, the assistant never sees the take, and a loop that stops with no mismatch has approved nothing.
 - **No project is special.** Nothing in the code may assume a particular film, character or folder.
 - **Translation is done only by the connected assistant,** for the whole app at once, without keeping earlier languages.
 

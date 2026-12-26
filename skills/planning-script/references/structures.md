@@ -117,7 +117,9 @@ Built from Truby's seven steps, with Snyder's image pair and Trottier's proporti
 
 ## Adaptation: the trailer model
 
-None of the four books covers trailers. This model is assembled from pieces they do give:
+None of the four books covers trailers. This model is assembled from pieces they do give; how a working trailer editor fills its parts (what to sell, music as the shape, which words to allow, the forms besides this one) is in [cutting a trailer](trailer-cut.md).
+
+The pieces:
 
 - Trottier's short pitch: the hook, the story up to the Big Event, perhaps one more turn, the ending withheld.
 - Snyder: trailer moments come from the "promise of the premise" section; opening and final images are opposites.
@@ -146,6 +148,7 @@ Checks for a trailer:
 - **Order of memory fragments.** Backstory glimpses are reveals: logical order, rising, never an explanation dump (Truby on the ghost).
 - **Plays with the sound off**, and has sound designed as events of its own (Trottier): a silence before the worst beat, a line that starts over one shot and lands on the next.
 - **Fragments still need a line.** Intercut strands must be variations on one question and funnel to one place (Truby on crosscutting and multistrand).
+- **Music, cards and narration are in the split.** They run across shots, so each has a line of its own: where a piece of music starts, what a card says, what a narrator says (see [cutting a trailer](trailer-cut.md), TC5 and TC16 to TC18).
 - **Pacing chart.** Mark each shot 1-10 for intensity along the timeline (Field's "whammo" chart). Look for flat stretches and for peaks with no breath between them.
 
 A **teaser** (15-45 seconds) is the hook image, the break and the button: one question, one image, title.

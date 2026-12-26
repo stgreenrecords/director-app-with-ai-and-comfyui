@@ -28,7 +28,7 @@ from pathlib import Path
 
 import httpx
 from config import edit_config, load_config
-from pipeline import IMAGE_WORKFLOW, MUSIC_WORKFLOW
+from pipeline import IDEOGRAM_EDIT_WORKFLOW, IDEOGRAM_WORKFLOW, IMAGE_WORKFLOW, MUSIC_WORKFLOW
 
 APP = Path(__file__).resolve().parent.parent
 STATES = ("pending", "running", "done", "failed", "needs_user", "skipped", "later")
@@ -53,8 +53,9 @@ STEPS = [
     {"id": "comfy_account", "title": "ComfyUI account for paid image models", "blocking": False,
      "what": "Image models such as Nano Banana run as ComfyUI API nodes and use your ComfyUI credits."},
     {"id": "workflows", "title": "Workflows for images and video", "blocking": False,
-     "what": "Director's seven workflows are copied into ComfyUI (images, LTX from a first and last frame, LTX from a "
-             "first frame, LTX music video, and three MiniMax routes) and "
+     "what": "Director's nine workflows are copied into ComfyUI (images with Nano Banana 3, two local Ideogram 4.6 "
+             "image routes, LTX from a first and last frame, LTX from a first frame, LTX music video, and three MiniMax "
+             "routes) and "
              "checked: their nodes and models must be installed in ComfyUI."},
     {"id": "face_models", "title": "Face models for the take check", "blocking": False,
      "what": "Two small OpenCV models that compare faces in generated takes with your character sheets."},
@@ -75,6 +76,8 @@ REQUIRED_PACKAGES = {"fastapi": "fastapi", "uvicorn": "uvicorn", "httpx": "httpx
 # The workflows shipped with Director, one per job. They are copied into ComfyUI's workflows folder by the setup.
 PACKAGED_WORKFLOWS = {
     "image": IMAGE_WORKFLOW,
+    "image_ideogram": IDEOGRAM_WORKFLOW,
+    "image_ideogram_edit": IDEOGRAM_EDIT_WORKFLOW,
     "video_ltx": "Director - LTX - First and Last Frame.json",
     "video_ltx_first": "Director - LTX - First Frame.json",
     "video_ltx_audio": MUSIC_WORKFLOW,
@@ -612,8 +615,9 @@ class Onboarding:
                            "running. Problems it can report: a missing node (install it in "
                            "ComfyUI: Manager, Install missing custom nodes, or update ComfyUI) or a missing model file "
                            "(open the workflow in ComfyUI once: it lists the missing models with download buttons; LTX "
-                           "and MiniMax models are large, tens of GB). The image workflow is a paid API node and needs "
-                           "no local model. Missing models do not block the setup: mark the step later and say exactly "
+                           "and MiniMax models are large, tens of GB). The Nano Banana image workflow is a paid API "
+                           "node and needs no local model; the two Ideogram 4.6 image workflows are the free alternative "
+                           "and need about 20 GB of local models. Missing models do not block the setup: mark the step later and say exactly "
                            "which workflow needs which model. The Setup page in Director shows the same checks."}
         try:
             pipeline = current.pipeline

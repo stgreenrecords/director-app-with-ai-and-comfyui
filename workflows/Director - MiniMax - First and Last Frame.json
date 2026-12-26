@@ -391,12 +391,12 @@
     "Node name for S&R": "ImageScaleToTotalPixels"
    },
    "widgets_values": [
-    "nearest-exact",
+    "lanczos",
     0.9,
     32
    ],
    "widgets_values_named": {
-    "upscale_method": "nearest-exact",
+    "upscale_method": "lanczos",
     "megapixels": 0.9,
     "resolution_steps": 32
    }

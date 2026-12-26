@@ -58,6 +58,10 @@ class GuidanceTests(unittest.TestCase):
         for part in ("plane", "source", "pores", "no retouching"):
             self.assertIn(part, photo)                                   # the photographer's brief
         self.assertNotIn(prompting.IMAGE, prompting.DEFAULT_GUIDANCE)    # not offered as a video model
+        local = prompting.load_image_guidance(self.root, shared_root=APP, engine="ideogram")   # only the model's page differs
+        self.assertEqual(local[3]["file"], "skills/image-prompting/references/ideogram.md")
+        self.assertEqual([e["file"] for e in local[:3] + local[4:]], [e["file"] for e in shipped[:3] + shipped[4:]])
+        self.assertLess(sum(len(e["text"]) for e in local), prompting.GUIDANCE_LIMIT)
         own = self.root / ".agents/skills/still-prompt-composition/SKILL.md"
         own.parent.mkdir(parents=True)
         own.write_text("---\nname: still-prompt-composition\n---\n# House picture rules", encoding="utf-8")

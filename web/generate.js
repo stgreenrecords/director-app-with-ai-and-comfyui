@@ -106,9 +106,15 @@ async function openGenerate(fromSha, shotId) {
         if (saved.count) $("#gen-count").value = saved.count;
         if (saved.duration && !installed && !setup.audio) gen.savedDuration = saved.duration;
       } else {
-        gen.images = [...(installed ? [] : setup.images.references.map(image => item(image, "ref"))),
-          ...(setup.images.first ? [item(setup.images.first, "first")] : []), ...(setup.images.last ? [item(setup.images.last, "last")] : [])].slice(0, 5);
         const advised = gen.bases.find(base => base.id === `wf:${setup.recommended?.role}`);
+        // A frame workflow takes the frames and nothing else; the reference pictures were used to make them. A
+        // reference workflow takes the pictures. Mixing both used to push the frames past the five-image limit.
+        const frames = [...(setup.images.first ? [item(setup.images.first, "first")] : []), ...(setup.images.last ? [item(setup.images.last, "last")] : [])];
+        const pictures = installed ? [] : setup.images.references.map(image => item(image, "ref"));
+        gen.images = advised && advised.kind !== "pictures" && frames.length ? frames : pictures.slice(0, 5);
+        // the length written in the shot plan ("3 s"), unless a saved setup says otherwise
+        const planned = parseFloat(String(setup.duration || "").replace(",", ".").match(/\d+(?:\.\d+)?/)?.[0]);
+        if (!installed && planned >= 1 && planned <= 30) gen.savedDuration = planned;
         if (advised && !advised.problem) first = advised;
         else if (advised) toast(`The ${advised.label} workflow needs fixing (see Setup): ${advised.problem}`, "err");
       }
@@ -153,7 +159,8 @@ async function selectBase(id, first, bindings = {}) {
       }
     }
   }
-  $("#gen-duration").value = (first && !info.duration_locked && gen.savedDuration) || info.duration || "";
+  // the shot's own length survives a change of workflow; only a workflow with a fixed length overrides it
+  $("#gen-duration").value = (!info.duration_locked && gen.savedDuration) || info.duration || "";
   $("#gen-duration").disabled = info.duration === null || Boolean(info.duration_locked) || info.kind === "first_audio";
   $("#gen-prompt").value = gen.prompts[info.family] ?? (info.duration_locked ? info.prompt || "" : "");
   bindGenerationFields();
@@ -172,7 +179,9 @@ function bindGenerationFields() {
 function suggestion() {
   const roles = gen.images.map(image => image.role);
   const refs = roles.filter(role => role === "ref").length;
-  const family = gen.info?.family && gen.info.family !== "unknown" ? gen.info.family : gen.model === "MiniMax" ? "MiniMax H3" : "LTX";
+  // the model the shot plan names wins; without one, the model of the workflow in use
+  const family = gen.model === "MiniMax" ? "MiniMax H3" : gen.model === "LTX" ? "LTX"
+    : gen.info?.family && gen.info.family !== "unknown" ? gen.info.family : "LTX";
   const pick = kind => {
     const usable = gen.bases.filter(base => base.kind === kind && !base.problem && String(base.id).startsWith("wf:"));
     return usable.find(base => base.family === family) || usable[0] || null;
@@ -506,6 +515,8 @@ $("#gen-audio-file").onchange = event => {
 };
 $("#gen-base").onchange = event => { gen.manual = true; selectBase(event.target.value); };
 $("#gen-go").onclick = queueGenerate;
+// a length the director types is theirs: it stays when the workflow changes
+$("#gen-duration").addEventListener("input", () => { const seconds = parseFloat($("#gen-duration").value); if (seconds > 0) gen.savedDuration = seconds; });
 $("#gen-example").onclick = () => { $("#gen-prompt").value = gen.info.prompt || ""; drafts.save($("#gen-prompt")); validateGenerate(); };
 ["gen-prompt", "gen-count"].forEach(id => { $("#" + id).oninput = validateGenerate; });
 $("#gen-shot").onchange = async () => {

@@ -57,6 +57,7 @@ from drafts import Drafts  # noqa: E402
 from export_project import build_export  # noqa: E402
 import takes as takes_module  # noqa: E402
 from takes import TakeInbox  # noqa: E402
+from loop import LoopError, TakeLoops  # noqa: E402
 from workflows import ROLES, ROLE_LABELS, BlockedError, WorkflowLibrary  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -119,6 +120,9 @@ class Workspace:
         self.setups = ShotSetups(self.plans)
         self.queue_lock = asyncio.Lock()
         self.queue_operations = JsonFile(data / "queue-operations.json", {})
+        self.loops = TakeLoops(cfg, self.inbox, self.plans, self.setups, self.shelf, self.pipeline, DIRECTOR, ASSISTANT,
+                               english=lambda text, provider: _english(text, "a video generation model", provider),
+                               guidance=lambda family: _loop_guidance(cfg, family))
 
     def configure_shot_source(self):
         self.inbox.workflow_source = (WorkflowLibrary(self.cfg, DIRECTOR.comfy.object_info)
@@ -1091,7 +1095,7 @@ def _gone(e):
 @app.get("/api/assets/library")
 async def assets_library():
     return {"assets": STUDIO.catalog(), "work": STUDIO.library_work(), "client": DIRECTOR.bridge.status(),
-            "reference_limit": MAX_IMAGE_REFERENCES}
+            "reference_limit": MAX_IMAGE_REFERENCES, "engines": await asyncio.to_thread(workspace().studio.engines)}
 
 
 @app.post("/api/assets/library/target")
@@ -1107,13 +1111,13 @@ async def assets_library_target(body: dict = Body(...)):
 
 @app.post("/api/assets/library/generate")
 async def assets_library_generate(body: dict = Body(...)):
-    """The user's click on Generate in the Library: Nano Banana images for a new variant or a new asset."""
+    """The user's click on Generate in the Library: images for a new variant or a new asset, with the image model they picked."""
     try:
         prompt = await _english(body.get("prompt"), "an image generation model", body.get("provider"))
         description = await _english(str(body.get("description") or ""), "an image generation model", body.get("provider"))
         return await STUDIO.generate_library(str(body.get("kind")), str(body.get("asset") or ""),
                                              str(body.get("variant") or ""), description,
-                                             int(body.get("count") or 4), prompt, body.get("refs"))
+                                             int(body.get("count") or 4), prompt, body.get("refs"), body.get("engine"))
     except KeyError as e:
         _err(ValueError(str(e).strip("'\"")))
     except (BlockedError, ComfyError, ValueError) as e:
@@ -1160,7 +1164,7 @@ async def assets_write(body: dict = Body(...)):
         _gone(e)
     except (BlockedError, FileNotFoundError) as e:
         _err(e, 409)
-    guidance, cards = _image_guidance(), _craft_cards("image")
+    guidance, cards = _image_guidance(body.get("engine")), _craft_cards("image")
     request = STUDIO.write_request(need["title"], need["kind"], need["why"], str(body.get("current") or need["prompt"]),
                                    captions, plan_text, str(body.get("instruction") or ""), guidance, cards)
     try:
@@ -1176,18 +1180,19 @@ async def assets_write(body: dict = Body(...)):
 @app.get("/api/sequence/{shot_id}/assets")
 async def shot_assets(shot_id: str):
     try:
-        return {**STUDIO.needs(shot_id), "client": DIRECTOR.bridge.status(), "reference_limit": MAX_IMAGE_REFERENCES}
+        return {**STUDIO.needs(shot_id), "client": DIRECTOR.bridge.status(), "reference_limit": MAX_IMAGE_REFERENCES,
+                "engines": await asyncio.to_thread(workspace().studio.engines)}
     except KeyError as e:
         _gone(e)
 
 
 @app.post("/api/sequence/{shot_id}/assets/generate")
 async def shot_assets_generate(shot_id: str, body: dict = Body(...)):
-    """The user's click on Generate: queue Nano Banana images through their signed-in ComfyUI window."""
+    """The user's click on Generate: queue images with the image model they picked, through their ComfyUI window."""
     try:
         prompt = await _english(body.get("prompt"), "an image generation model", body.get("provider"))
         queued = await STUDIO.generate(shot_id, str(body.get("need")), int(body.get("count") or 4), prompt,
-                                       body.get("refs"))
+                                       body.get("refs"), body.get("engine"))
         return {"queued": queued, **STUDIO.needs(shot_id)}
     except KeyError as e:
         _gone(e)
@@ -1373,6 +1378,86 @@ async def plan_save(shot_id: str, body: dict = Body(...)):
         _err(e)
 
 
+def _loop_guidance(cfg, family: str) -> list[dict]:
+    """How prompts for this model are written: the model's own page only, to keep the request short."""
+    page = {"LTX": "ltx.md", "MiniMax H3": "minimax.md"}.get(family)
+    wanted = {family: [".claude/skills/video-prompting/references/revising-from-a-description.md"]
+              + ([f".claude/skills/video-prompting/references/{page}"] if page else [])}
+    return prompting.load_guidance(cfg["project_root"], family, wanted, shared_root=APP_DIR)
+
+
+@app.get("/api/sequence/{shot_id}/loop")
+async def shot_loop(shot_id: str):
+    """The shot's loop: its rounds so far, the take that passed, and whether takes can be described here."""
+    try:
+        return await asyncio.to_thread(workspace().loops.view, shot_id)
+    except KeyError as e:
+        _gone(e)
+
+
+def _loop_options(body: dict) -> tuple:
+    if body.get("provider") not in PROVIDERS:
+        _err(ValueError("Choose Codex or Claude Code"))
+    new_takes = body.get("new_takes")
+    allow = body.get("allow") or []
+    if not isinstance(allow, list) or not all(isinstance(key, str) for key in allow):
+        _err(ValueError("The accepted differences must be a list"), 422)
+    return (body["provider"], 8 if new_takes is None else _loop_count(new_takes),
+            body["first"] if body.get("first") in ("new", "recheck", "shot", "shot_again") else "existing", allow)
+
+
+def _loop_count(value) -> int:
+    if isinstance(value, bool) or not re.fullmatch(r"[0-9]{1,2}", str(value)) or int(value) > 30:
+        _err(ValueError("Allow between 0 and 30 new takes"), 422)
+    return int(value)
+
+
+@app.post("/api/sequence/{shot_id}/loop")
+async def shot_loop_action(shot_id: str, body: dict = Body(...)):
+    """Start or stop the loop that looks for a take whose description matches its prompt, or take the loop's
+    prompt as the shot's prompt. Nothing here approves a take."""
+    loops = workspace().loops
+    action = body.get("action")
+    try:
+        if action == "start":
+            await loops.start(shot_id, *_loop_options(body))
+        elif action == "stop":
+            await loops.stop(shot_id)
+        elif action == "adopt":
+            await asyncio.to_thread(loops.adopt, shot_id)
+        else:
+            _err(ValueError("Unknown loop action"), 404)
+        return await asyncio.to_thread(loops.view, shot_id)
+    except KeyError as e:
+        _gone(e)
+    except (LoopError, ComfyError, BlockedError, ValueError) as e:
+        _err(e, 409)
+
+
+@app.get("/api/loops")
+async def loops_summary():
+    """Every shot of the sequence with where its loop stands and which take passed."""
+    loops = workspace().loops
+    models = loops.models()
+    from loop import ALLOW
+    return {"shots": await asyncio.to_thread(loops.summary), "ready": models["problem"] is None,
+            "problem": models["problem"], "client": DIRECTOR.bridge.status(), "allowances": ALLOW}
+
+
+@app.post("/api/loops/start")
+async def loops_start(body: dict = Body(...)):
+    """Start the loop for every shot that has no passing take yet. -> {"started": [...], "skipped": [{"shot", "why"}]}"""
+    try:
+        return await workspace().loops.start_all(*_loop_options(body))
+    except (LoopError, ComfyError, BlockedError) as e:
+        _err(e, 409)
+
+
+@app.post("/api/loops/stop")
+async def loops_stop():
+    return {"stopped": await workspace().loops.stop_all()}
+
+
 @app.post("/api/sequence/{shot_id}/plan/review")
 async def plan_review(shot_id: str, body: dict = Body(...)):
     """Round 1: two reviewers read the plan independently (main scenario, edge cases)."""
@@ -1467,10 +1552,11 @@ def _craft_cards(use: str) -> list[dict]:
     return helpers.load(cfg["project_root"], use, cfg.get("craft_helpers"))
 
 
-def _image_guidance() -> list[dict]:
+def _image_guidance(engine=None) -> list[dict]:
     """The still-image skill, sent with every request for an image prompt (a project's own copy comes first)."""
     cfg = workspace().cfg
-    return prompting.load_image_guidance(cfg["project_root"], cfg.get("assistant_guidance"), shared_root=APP_DIR)
+    return prompting.load_image_guidance(cfg["project_root"], cfg.get("assistant_guidance"), shared_root=APP_DIR,
+                                         engine=engine)
 
 
 @app.get("/api/assistant")

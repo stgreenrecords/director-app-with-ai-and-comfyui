@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from datetime import datetime
 from pathlib import Path
@@ -22,12 +23,26 @@ LEGACY_IMAGE_WORKFLOW = "Director - Images - Nano Banana Pro.json"
 NANO_BANANA_3 = "GeminiNanoBanana3"
 MAX_IMAGE_REFERENCES = 10
 IMAGE_RESOLUTION = "4K"   # every Nano Banana 3 image is asked for at this size, so one image serves 720p and 4K video
+IDEOGRAM_WORKFLOW = "Director - Images - Ideogram 4.6 - Text to Image.json"
+IDEOGRAM_EDIT_WORKFLOW = "Director - Images - Ideogram 4.6 - Image Edit.json"
+IDEOGRAM_PROMPT = "Ideogram46MagicPrompt"      # the node that takes the prompt (and the reference images) of Ideogram 4.6
+IDEOGRAM_REFERENCES = "ReferenceMultiLatent"   # the node that gives the model the reference images themselves
+IDEOGRAM_PIXELS = 2 * 1024 * 1024              # the size of a new picture, and the most image 1 of an edit may have
+IDEOGRAM_REFERENCE_PIXELS = 1024 * 1024        # the most every further reference image may have
+IDEOGRAM_ASPECTS = {"1:1": "1:1 (Square)", "2:3": "2:3 (Portrait Photo)", "3:2": "3:2 (Photo)",
+                    "3:4": "3:4 (Portrait Standard)", "4:3": "4:3 (Standard)", "9:16": "9:16 (Portrait Widescreen)",
+                    "16:9": "16:9 (Widescreen)", "21:9": "21:9 (Ultrawide)"}
 MUSIC_WORKFLOW = "Director - LTX - Music Video.json"
-DEFAULT_WORKFLOWS = {"image": IMAGE_WORKFLOW, "video_ltx_audio": MUSIC_WORKFLOW}
+DEFAULT_WORKFLOWS = {"image": IMAGE_WORKFLOW, "image_ideogram": IDEOGRAM_WORKFLOW,
+                     "image_ideogram_edit": IDEOGRAM_EDIT_WORKFLOW, "video_ltx_audio": MUSIC_WORKFLOW}
 BUNDLED_DIR = Path(__file__).resolve().parents[1] / "workflows"
 
 ROLES = {
     "image": {"label": "Images", "what": "characters, locations, objects and frames", "kind": "image", "family": None},
+    "image_ideogram": {"label": "Ideogram 4.6 · text to image", "what": "images made from the prompt alone, on your "
+                       "computer", "kind": "image_text", "family": None},
+    "image_ideogram_edit": {"label": "Ideogram 4.6 · image edit", "what": "images made from your reference images, on "
+                            "your computer", "kind": "image_edit", "family": None},
     "video_ltx": {"label": "LTX · first + last frame", "what": "takes that run from a first frame to a last frame",
                   "kind": "first_last", "family": "LTX"},
     "video_ltx_first": {"label": "LTX · first frame", "what": "takes that start from one image and go where the prompt says",
@@ -41,7 +56,21 @@ ROLES = {
     "video_minimax_first": {"label": "MiniMax · first frame", "what": "takes that start from one image",
                             "kind": "first", "family": "MiniMax H3"},
 }
-VIDEO_ROLES = [role for role in ROLES if role != "image"]
+IMAGE_KINDS = ("image", "image_text", "image_edit")
+VIDEO_ROLES = [role for role in ROLES if ROLES[role]["kind"] not in IMAGE_KINDS]
+# The image models the person can pick for one generation: the job used without and with reference images.
+IMAGE_ENGINES = {
+    "nano_banana": {"label": "Nano Banana 3", "text": "image", "edit": "image"},
+    "ideogram": {"label": "Ideogram 4.6", "text": "image_ideogram", "edit": "image_ideogram_edit"},
+}
+
+
+def image_role(engine: str | None, references: int) -> str:
+    """The job that makes an image with this model: Ideogram has one workflow for a prompt alone and one for edits."""
+    spec = IMAGE_ENGINES.get(engine or "nano_banana")
+    if spec is None:
+        raise compose.ComposeError("Choose an image model from the list.")
+    return spec["edit" if references else "text"]
 MODEL_FAMILY = {"LTX": "LTX", "MiniMax": "MiniMax H3"}   # the model named in a shot plan -> the family of a workflow
 
 
@@ -54,18 +83,19 @@ def recommend(first: bool, last: bool, references: int, model: str | None, healt
         if not healthy.get("video_ltx_audio"):
             why += " Check the LTX 2.5 music-video workflow in Setup."
         return {"role": "video_ltx_audio", "why": why, "fallback": False}
-    if references and not (first and last):
-        kind, why = "pictures", (f"{references} reference picture(s) and no first-and-last frame pair: the model has to "
-                                 "take the people and the place from the pictures.")
-    elif first and last:
+    used = f" The {references} reference picture(s) were already used to make it." if references else ""
+    if first and last:
         kind = "first_last"
         why = "A first and a last frame are ready: the take runs from one to the other."
         if references:
             why += f" The {references} reference picture(s) were already used to make those frames."
-    elif first:
-        kind, why = "first", "Only a first frame is ready: the take starts from it and the prompt decides where it goes."
+    elif first and (family == "LTX" or not references):
+        # a plan that names LTX is followed once its first frame exists: LTX starts from a frame, not from pictures
+        kind, why = "first", ("Only a first frame is ready: the take starts from it and the prompt decides where it "
+                              "goes." + used)
     elif references:
-        kind, why = "pictures", f"{references} reference picture(s) are ready."
+        kind, why = "pictures", (f"{references} reference picture(s) and no first-and-last frame pair: the model has to "
+                                 "take the people and the place from the pictures.")
     else:
         return {"role": None, "why": "No frames and no reference pictures are ready yet; finish the shot's assets first.",
                 "fallback": False}
@@ -232,12 +262,105 @@ def image_generator(api: dict, object_info: dict, output: str | None = None) -> 
             source = str(inputs["images"][0])
             if isinstance((api.get(source, {}).get("inputs") or {}).get("prompt"), (str, list)):
                 return source
+            # a local Ideogram graph: the prompt goes in several nodes before the picture comes out
+            local = [key for key, node in compose.upstream(api, node_id).items() if node["class_type"] == IDEOGRAM_PROMPT]
+            if len(local) == 1:
+                return local[0]
+    return None
+
+
+def image_kind(api: dict, generator: str, output: str | None = None) -> str:
+    """image (a hosted node that takes everything itself), image_text or image_edit (Ideogram 4.6)."""
+    if api[generator]["class_type"] != IDEOGRAM_PROMPT:
+        return "image"
+    graph = compose.upstream(api, output) if output else api
+    return "image_edit" if any(n["class_type"] == IDEOGRAM_REFERENCES for n in graph.values()) else "image_text"
+
+
+def fit_size(width: int, height: int, limit: int, step: int = 32) -> tuple[int, int]:
+    """The size an image is scaled to for Ideogram: at most `limit` pixels, never larger than it is, on the 32 px grid."""
+    scale = min(1.0, math.sqrt(limit / (width * height)))
+    return tuple(max(step * 8, round(side * scale / step) * step) for side in (width, height))
+
+
+def canvas_size(aspect: str, pixels: int = IDEOGRAM_PIXELS, step: int = 32) -> tuple[int, int]:
+    wide, high = (int(part) for part in aspect.split(":"))
+    unit = math.sqrt(pixels / (wide * high))
+    return round(wide * unit / step) * step, round(high * unit / step) * step
+
+
+def _set_ideogram_edit(new: dict, generator: str, images: list[str], sizes: list[tuple[int, int]], aspect: str | None):
+    """Give an Ideogram edit graph its reference images: image 1 is the picture being changed.
+
+    The magic prompt reads the images and the reference node encodes them, so both get the same list in the same
+    order. Every image is first scaled to a size a home graphics card can hold: library images can be 4K."""
+    if not images:
+        raise compose.ComposeError("The Ideogram edit workflow needs at least one reference image.")
+    if len(sizes) != len(images):
+        raise compose.ComposeError("The size of a reference image could not be read. Choose it again.")
+    encoders = [key for key, node in new.items() if node["class_type"] == IDEOGRAM_REFERENCES]
+    prompt = new[generator]["inputs"]
+    source = _loader_of(new, prompt.get("images.image1"))
+    if len(encoders) != 1 or source is None:
+        raise compose.ComposeError("The Ideogram edit workflow needs one image loader that reaches the magic prompt and "
+                                   "the reference node.")
+    encoder = new[encoders[0]]["inputs"]
+    if _loader_of(new, encoder.get("images.image0")) != source:
+        raise compose.ComposeError("The first image of the Ideogram edit workflow must reach both the magic prompt and the "
+                                   "reference node.")
+    for inputs in (prompt, encoder):
+        first = "images.image1" if inputs is prompt else "images.image0"
+        for key in [k for k in inputs if k.startswith("images.") and k != first]:
+            del inputs[key]
+    fitted = [fit_size(*size, IDEOGRAM_REFERENCE_PIXELS if index else IDEOGRAM_PIXELS) for index, size in enumerate(sizes)]
+    for index, (name, (width, height)) in enumerate(zip(images, fitted), 1):
+        loader, scaled = source if index == 1 else f"director_image_{index}", f"director_fit_{index}"
+        if index == 1:      # everything that read the workflow's own picture reads the scaled one
+            for node in new.values():
+                for key, value in node["inputs"].items():
+                    if value == [source, 0]:
+                        node["inputs"][key] = [scaled, 0]
+            new[source]["inputs"]["image"] = name
+        else:
+            new[loader] = {"class_type": "LoadImage", "_meta": {"title": f"Director · image {index}"}, "inputs": {"image": name}}
+            prompt[f"images.image{index}"] = [scaled, 0]
+            encoder[f"images.image{index - 1}"] = [scaled, 0]
+        new[scaled] = {"class_type": "ImageScale", "_meta": {"title": f"Director · size of image {index}"},
+                       "inputs": {"image": [loader, 0], "upscale_method": "lanczos", "width": width, "height": height,
+                                  "crop": "center"}}
+    if not aspect:
+        return
+    width, height = canvas_size(aspect)
+    same_shape = abs(math.log((fitted[0][0] / fitted[0][1]) / (width / height))) < 0.05
+    if same_shape and 2 * fitted[0][0] * fitted[0][1] >= width * height:
+        return              # the picture being changed has the wanted shape and enough pixels: the edit keeps its size
+    new["director_canvas"] = {"class_type": "EmptyFlux2LatentImage", "_meta": {"title": "Director · new picture"},
+                              "inputs": {"width": width, "height": height, "batch_size": 1}}
+    for node in new.values():
+        inputs = node["inputs"]
+        if is_link(inputs.get("latent_image")):
+            inputs["latent_image"] = ["director_canvas", 0]
+        if node["class_type"] == "Ideogram4Scheduler":
+            inputs.update(width=width, height=height)
+
+
+def _loader_of(api: dict, link) -> str | None:
+    """The image loader behind a link, through nodes that only pass one image on."""
+    for _ in range(8):
+        if not is_link(link):
+            return None
+        node = api.get(str(link[0])) or {}
+        if node.get("class_type") == "LoadImage":
+            return str(link[0])
+        inputs = node.get("inputs") or {}
+        link = inputs.get("image") or inputs.get("input")
     return None
 
 
 def set_image_request(api: dict, generator: str, text: str, images: list[str], seed: int, aspect: str | None,
-                      prefix: str, output: str | None = None) -> dict:
-    """Fill an image workflow's API prompt: prompt text, reference images, seed, aspect ratio and save folder."""
+                      prefix: str, output: str | None = None, sizes: list[tuple[int, int]] | None = None) -> dict:
+    """Fill an image workflow's API prompt: prompt text, reference images, seed, aspect ratio and save folder.
+    `sizes` are the reference images' sizes in pixels; only the Ideogram edit workflow needs them."""
     if len(images) > MAX_IMAGE_REFERENCES:
         raise compose.ComposeError(f"Choose up to {MAX_IMAGE_REFERENCES} reference images.")
     options = compose.save_nodes(api, "image")
@@ -252,6 +375,19 @@ def set_image_request(api: dict, generator: str, text: str, images: list[str], s
     new[owner[0]]["inputs"][owner[1]] = text
     for node_id, key in compose.seed_slots(new) or []:
         new[node_id]["inputs"][key] = seed
+    new[output]["inputs"]["filename_prefix"] = prefix
+    kind = image_kind(new, generator)
+    if kind == "image_edit":
+        _set_ideogram_edit(new, generator, images, sizes or [], aspect)
+        return compose.upstream(new, output)
+    if kind == "image_text":
+        if images:
+            raise compose.ComposeError("The Ideogram text-to-image workflow takes no reference images.")
+        for node in new.values():
+            if node["class_type"] == "ResolutionSelector" and aspect in IDEOGRAM_ASPECTS \
+                    and isinstance(node["inputs"].get("aspect_ratio"), str):
+                node["inputs"]["aspect_ratio"] = IDEOGRAM_ASPECTS[aspect]
+        return new
     native_refs = new[generator]["class_type"] == NANO_BANANA_3
     aspect_key = "resolution.aspect_ratio" if native_refs else "aspect_ratio"
     if aspect and isinstance(inputs.get(aspect_key), str):
@@ -273,7 +409,6 @@ def set_image_request(api: dict, generator: str, text: str, images: list[str], s
         new["director_images"] = {"class_type": "BatchImagesNode", "_meta": {"title": "Director · references"},
                              "inputs": {f"images.image{i}": [f"director_image_{i + 1}", 0] for i in range(len(images))}}
         inputs["images"] = ["director_images", 0]
-    new[output]["inputs"]["filename_prefix"] = prefix
     # loaders the workflow came with are no longer read by anything
     while True:
         used = {str(v[0]) for item in new.values() for v in (item.get("inputs") or {}).values() if is_link(v)}
@@ -334,13 +469,13 @@ class Pipeline:
         return result
 
     def kind_of(self, name: str) -> str | None:
-        """image, first_last, first, pictures or fixed; None when the file cannot be read."""
+        """image, image_text, image_edit, first_last, first, pictures or fixed; None when the file cannot be read."""
         try:
             loaded = self.load(name)
         except (OSError, ValueError, ConverterError, KeyError):
             return None
         if loaded["generator"] and not any("Video" in str(n.get("class_type")) for n in loaded["api"].values()):
-            return "image"
+            return image_kind(loaded["api"], loaded["generator"])
         return loaded["describe"]["kind"]
 
     def chosen(self, role: str) -> str | None:
@@ -453,14 +588,25 @@ class Pipeline:
             problems.append(("warning", "No seed input was found, so every take would use the workflow's own randomness.",
                              "Connect a seed (noise) node if you want Director to vary takes."))
         kind = self.kind_of(name)
-        if spec["kind"] == "image":
+        if spec["kind"] in IMAGE_KINDS:
             options = compose.save_nodes(api, "image")
-            output = self.image_output or (options[0] if len(options) == 1 else None)
+            output = self._save_node(role, options)
+            generator = image_generator(api, info, output) if output in options else None
             if output not in options:
-                problems.append(("error", "The image workflow needs a selected save node.", "Choose its image output in Setup."))
-            elif not image_generator(api, info, output):
+                problems.append(("error", "The image workflow needs a selected save node.", "Choose its image output in Setup."
+                                 if role == "image" else "Keep one Save Image node in the workflow."))
+            elif not generator:
                 problems.append(("error", "The save node is not fed by an image generator with a prompt input.",
                                  "Connect the image generator's output to the Save Image node."))
+            elif spec["kind"] != image_kind(api, generator, output):
+                wanted = {"image": "an image model that takes the prompt and the reference images in one node",
+                          "image_text": "Ideogram 4.6's magic prompt and no reference images",
+                          "image_edit": "Ideogram 4.6's magic prompt and the Set Reference Multi Latent node"}
+                problems.append(("error", f"This workflow does not have what {spec['label']} needs: {wanted[spec['kind']]}.",
+                                 "Rewire it in ComfyUI, or choose a different workflow for this job here."))
+            elif spec["kind"] == "image_edit" and _loader_of(api, api[generator]["inputs"].get("images.image1")) is None:
+                problems.append(("error", "No image loader reaches the magic prompt's first image.",
+                                 "Connect a Load Image node to image1 of the Ideogram 4.6 Magic Prompt node."))
         elif kind != spec["kind"]:
             wanted = {"first_last": "a first-frame image at frame 0 and a last-frame image at the final frame, each from an "
                                     "image loader into a guide node or the model's first and last frame inputs",
@@ -476,7 +622,7 @@ class Pipeline:
         if role == "video_ltx_audio" and not re.search(r"ltx[-_ ]?2[._-]5", loaded["generation"].get("transformer") or "", re.I):
             problems.append(("error", "This music-video workflow needs an LTX 2.5 transformer.",
                              "Choose the packaged LTX 2.5 music-video workflow or bind an installed LTX 2.5 model."))
-        if spec["kind"] != "image" and describe["duration"] is None and kind == spec["kind"]:
+        if spec["kind"] not in IMAGE_KINDS and describe["duration"] is None and kind == spec["kind"]:
             problems.append(("warning", "No setting titled 'Duration' was found, so Director cannot change the length of a take.",
                              "Title the duration input node 'Duration' if you want to set it from Director."))
         report = self._report(role, name, chosen_by, problems)
@@ -484,10 +630,15 @@ class Pipeline:
         report.update(family=loaded["generation"]["model_family"], nodes=len(api), modified=loaded["modified"],
                       paid=paid, models=sorted({m["file"] for m in loaded["generation"]["models"]}),
                       duration=describe["duration"], wires=self._wires(loaded, spec["kind"]))
-        if role == "image":
+        if spec["kind"] in IMAGE_KINDS:
             report["output_options"] = [{"id": node, "label": label(node)} for node in compose.save_nodes(api, "image")]
-            report["output"] = self.image_output
+            report["output"] = self._save_node(role, [])
         return report
+
+    def _save_node(self, role: str, options: list[str]) -> str | None:
+        """The save node an image job uses: the one chosen in Setup (the main image job only), or the only one."""
+        chosen = self.image_output if role == "image" else None
+        return chosen or (options[0] if len(options) == 1 else None)
 
     @staticmethod
     def _wires(loaded: dict, kind: str) -> list[dict]:
@@ -533,7 +684,7 @@ class Pipeline:
             raise BlockedError(f"The {report['label']} workflow {report['file'] or ''} has a problem: {first['text']} "
                                f"{first['fix']}{more}")
         loaded = self.load(report["file"])
-        if role == "image":
-            output = self.image_output or report["output_options"][0]["id"]
+        if role not in VIDEO_ROLES:
+            output = self._save_node(role, compose.save_nodes(loaded["api"], "image"))
             return {**loaded, "save_node": output, "generator": image_generator(loaded["api"], self._object_info(), output)}
         return loaded

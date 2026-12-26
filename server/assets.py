@@ -1,4 +1,4 @@
-"""Assets for a shot: what the plan needs, generating what is missing with Nano Banana through the user's
+"""Assets for a shot: what the plan needs, generating what is missing with the chosen image model through the user's
 ComfyUI window, candidates, and filing an approved image in the shared library (reference_images).
 
 Director owns the library index (REFERENCE_LIBRARY.json): approving a candidate copies the file into the right
@@ -18,7 +18,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from pipeline import MAX_IMAGE_REFERENCES, NANO_BANANA_3, set_image_request
+from pipeline import (IDEOGRAM_PROMPT, IMAGE_ENGINES, IMAGE_WORKFLOW, MAX_IMAGE_REFERENCES, NANO_BANANA_3, image_role,
+                      set_image_request)
 from store import _atomic_write
 from workflows import BlockedError
 
@@ -117,13 +118,16 @@ def recipe(kind: str, **words) -> str:
             people.append(f"{named(numbers).capitalize()} {'show' if several else 'shows'} {name}: the same face, "
                           f"hair and build; ignore the plain background, the even light and the "
                           f"pose{'s' if several else ''} there.")
+    things = [f"Image {number} shows {name}: the same object, with its shape, colour, markings and any writing on it "
+              "exactly as shown; ignore the plain background and the even light there."
+              for name, number in words.get("props") or [] if number]
     return join(
         f"A still from {w('look')}: the {'first' if first else 'last'} frame of one shot, "
         f"{'the starting state before anything happens' if first else 'the settled state after the action is complete'}.",
         full(f"Place: {w('location')}") if w("location") else "",
         f"Image {place_image} shows this place: keep its layout, materials and fittings exactly as shown."
         if place_image else "",
-        *people, wardrobe,
+        *people, wardrobe, *things,
         f"Camera: {w('size') or 'medium'} shot, {w('angle') or 'eye level'}, {lens} lens, {focus}.",
         full(f"The state to show: {w('state')}") if w("state") else "",
         join(full(f"The shot this frame belongs to: {w('summary')}"),
@@ -133,6 +137,8 @@ def recipe(kind: str, **words) -> str:
              "The people are lit by the same sources as the place, and their shadows fall with its shadows."
              if cast else "", exposure, f"{skin}, surfaces with their real wear." if cast else
              "Surfaces show their real material and the wear of use and weather."),
+        ("No captions, no watermark, no retouching, and no writing except what the objects shown carry." if cast else
+         "No captions, no watermark, and no writing except what the objects shown carry.") if things else
         "No text, no captions, no watermark, no retouching." if cast else "No text, no captions, no watermark.")
 
 
@@ -299,10 +305,15 @@ class AssetStudio:
                     people_refs.append(item["token"])
                     shows.setdefault(name, []).append(item["token"])
         place_ref = location_need["token"] if location_need and location_need["token"] else None
-        base_refs = list(dict.fromkeys(([place_ref] if place_ref else []) + people_refs))[:MAX_IMAGE_REFERENCES]
+        # an approved object the plan names goes into the frame's references too: it "must look identical in other
+        # shots", and the frame is where it is first seen in this one
+        objects = [(n["title"], n["token"]) for n in needs if n["kind"] == "prop" and n["status"] == "ready" and n["token"]]
+        base_refs = list(dict.fromkeys(([place_ref] if place_ref else []) + people_refs
+                                       + [token for _, token in objects]))[:MAX_IMAGE_REFERENCES]
         number = {token: index + 1 for index, token in enumerate(base_refs)}   # the order the image model sees
         scene = {"look": self.look, "location": a("location"), "place_image": number.get(place_ref),
                  "cast": [(name, sorted({number[t] for t in shows.get(name, []) if t in number})) for name in people],
+                 "props": [(name, number.get(token)) for name, token in objects],
                  "wardrobe": wardrobe, "size": a("size"), "angle": a("angle"), "summary": a("summary"), "light": look,
                  "texture": a("texture")}
         optional = plan.get("model") == "MiniMax"
@@ -392,7 +403,20 @@ class AssetStudio:
                 path, f"asset_{secrets.token_hex(4)}_{path.name}", self.cfg["comfy_input_subfolder"]))
         return names
 
-    async def generate(self, shot_id: str, need_id: str, count: int, prompt: str | None = None, refs=None) -> int:
+    def _sizes(self, refs: list[str]) -> list[tuple[int, int]]:
+        """Width and height of each reference image, as ComfyUI will load it (turned the way the camera noted)."""
+        from PIL import Image, ImageOps
+        sizes = []
+        for token in refs:
+            try:
+                with Image.open(self.shelf.path(token)) as image:
+                    sizes.append(ImageOps.exif_transpose(image).size)
+            except (KeyError, OSError) as error:
+                raise BlockedError("A reference image cannot be opened. Remove it or choose it again.") from error
+        return sizes
+
+    async def generate(self, shot_id: str, need_id: str, count: int, prompt: str | None = None, refs=None,
+                       engine: str | None = None) -> int:
         self.director.bridge.require(True)
         need = next((n for n in self.needs(shot_id)["needs"] if n["id"] == need_id), None)
         if need is None:
@@ -403,7 +427,7 @@ class AssetStudio:
         text = (prompt or need["prompt"]).strip()
         if not text:
             raise BlockedError("The prompt is empty")
-        build, workflow, model = self._builder()
+        build, workflow, model = self._builder(engine, refs)
         names = await self._upload_references(refs)
         shot = self.inbox.sequence_shot(shot_id)
         prefix = f"{self.inbox.prefix}/assets/{self.inbox.slug(shot['name'])}/{self.inbox.slug(need_id)}"
@@ -425,18 +449,41 @@ class AssetStudio:
             self.set_prompt(shot_id, need_id, None if prompt.strip() == need["default_prompt"].strip() else prompt)
         return len(jobs)
 
-    def _builder(self):
-        """Use the project's image workflow to prepare a native ComfyUI request."""
+    def engines(self) -> list[dict]:
+        """The image models the person can pick, each with what stops its workflow without and with references."""
+        if self.pipeline is None:
+            return []
+        reports = {role: self.pipeline.check(role) for role in
+                   dict.fromkeys(spec[key] for spec in IMAGE_ENGINES.values() for key in ("text", "edit"))}
+
+        def problem(role):
+            found = next((p for p in reports[role]["problems"] if p["level"] in ("error", "unknown")), None)
+            return f"{found['text']} {found['fix']}" if found else None
+
+        def label(engine, spec):
+            own = reports["image"]["file"]      # a project may have its own workflow in place of the bundled one
+            if engine != "nano_banana" or own in (None, IMAGE_WORKFLOW) or NANO_BANANA_3 in reports["image"].get("paid", []):
+                return spec["label"]
+            return Path(own).stem
+        return [{"id": engine, "label": label(engine, spec), "paid": bool(reports[spec["text"]].get("paid")),
+                 "text_problem": problem(spec["text"]), "edit_problem": problem(spec["edit"])}
+                for engine, spec in IMAGE_ENGINES.items()]
+
+    def _builder(self, engine: str | None, refs: list[str]):
+        """Use the project's workflow for this image model to prepare a native ComfyUI request."""
         if self.pipeline is None:
             raise BlockedError("No image workflow is configured.")
-        loaded = self.pipeline.require("image")
+        role = image_role(engine, len(refs))
+        loaded = self.pipeline.require(role)
+        sizes = self._sizes(refs) if role == "image_ideogram_edit" else None
         generator = loaded["api"][loaded["generator"]]
         kind = generator["class_type"]
-        model = "Nano Banana 3" if kind == NANO_BANANA_3 else generator["inputs"].get("model") or kind
+        model = {NANO_BANANA_3: "Nano Banana 3", IDEOGRAM_PROMPT: "Ideogram 4.6"}.get(kind) \
+            or generator["inputs"].get("model") or kind
 
         def build(text, names, seed, aspect, prefix):
             return set_image_request(loaded["api"], loaded["generator"], text, names, seed, aspect, prefix,
-                                     loaded["save_node"])
+                                     loaded["save_node"], sizes)
         return build, loaded["workflow"], model
 
     def finished(self, job: dict, names: list[str]):
@@ -600,7 +647,7 @@ class AssetStudio:
         return result
 
     async def generate_library(self, kind: str, asset: str, variant: str, description: str, count: int,
-                               prompt: str | None = None, refs=None) -> dict:
+                               prompt: str | None = None, refs=None, engine: str | None = None) -> dict:
         self.director.bridge.require(True)
         target = self.library_target(kind, asset, variant, description, refs)
         if not 1 <= int(count) <= 8:
@@ -608,7 +655,7 @@ class AssetStudio:
         text = (prompt or target["prompt"]).strip()
         if not text:
             raise BlockedError("The prompt is empty")
-        build, workflow, model = self._builder()
+        build, workflow, model = self._builder(engine, target["refs"])
         names = await self._upload_references(target["refs"])
         prefix = f"{self.inbox.prefix}/assets/library/{self.inbox.slug(target['id'])}"
         jobs = []

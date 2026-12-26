@@ -450,7 +450,7 @@ class Director:
             except KeyError as e:
                 raise BlockedError("That shot is no longer in the sequence") from e
             shot = f"{target['number']} · {target['name']}"
-            prefix = f"{inbox.prefix}/shots/{target['id']}--{inbox.slug(target['name'])}/{model}"
+            prefix = f"{inbox.prefix}/shots/{target['number']:02d}/{model}"
         prompt = body.get("prompt")
         if isinstance(prompt, str) and not prompt.strip():
             raise BlockedError("The prompt is empty")
@@ -503,7 +503,7 @@ class Director:
             if role not in ports:
                 raise BlockedError(f"The installed video branch does not take a {role} frame")
             inject[ports[role]] = await self._shelf_input(shelf, token)
-        prefix = f"{inbox.prefix}/shots/{shot['id']}--{inbox.slug(shot['name'])}/video"
+        prefix = f"{inbox.prefix}/shots/{shot['number']:02d}/video"
         requested = body.get("prompt")
         if requested is not None and (not isinstance(requested, str) or not requested.strip()):
             raise BlockedError("The prompt is empty")
@@ -532,6 +532,29 @@ class Director:
         await self.stage_jobs(jobs)
         return jobs
 
+    async def queue_describe(self, project_id, shot_id, shot: str, api: dict, holds: dict) -> dict:
+        """Queue the local job that describes a finished take in words (see evidence.py). It makes no picture or video."""
+        self.bridge.require()
+        if self.paid_nodes(api):
+            raise BlockedError("Takes are described with local models only")
+        job = {"id": secrets.token_hex(6), "kind": "describe", "shot_key": "TAKES", "shot": shot, "shot_id": shot_id,
+               "role": "text", "project": project_id, "label": f"{shot} · description", "status": "awaiting_client",
+               "created": now(), "loop": shot_id, "holds": holds, "progress": None, "error": None, "assets": [],
+               "params": {"seed": None, "duration": None},
+               "prompt_id": None, "client_id": self.bridge.selected}
+        self.bridge.prepare(job, api, None)
+        await self.stage_jobs([job])
+        return job
+
+    def _tell_loop(self, job: dict):
+        """A loop waits for this job: hand it over once the job's end has been recorded."""
+        loops = self._workspace(job, "loops") if job.get("loop") else None
+        if loops is None:
+            return
+        handler = loops.on_described if job.get("kind") == "describe" else loops.on_take
+        task = asyncio.get_running_loop().create_task(handler(job))
+        task.add_done_callback(lambda done: done.exception())
+
     async def stage_jobs(self, jobs: list[dict]):
         async with self.lock:
             start = len(self.jobs.data)
@@ -553,19 +576,21 @@ class Director:
     def take_jobs(self, limit: int = 80, project_id: str | None = None) -> list[dict]:
         keep = ("id", "shot", "label", "status", "created", "started", "finished", "progress", "error", "model",
                 "base_name", "position", "outputs", "project")
-        jobs = [j for j in self.jobs.data if j.get("kind") in ("take", "asset")
+        jobs = [j for j in self.jobs.data if j.get("kind") in ("take", "asset", "describe")
                 and (project_id is None or owner(j) == project_id)]
         active = [j for j in jobs if j["status"] in ACTIVE + ("submission_unknown", "cancelling")]
         recent = jobs[-limit:]
         ids = {j["id"] for j in active + recent}
-        return [{k: j.get(k) for k in keep} | {"seed": j["params"]["seed"], "duration": j["params"].get("duration"),
+        # a job that describes a take makes nothing, so it has no seed and no length
+        return [{k: j.get(k) for k in keep} | {"seed": (j.get("params") or {}).get("seed"),
+                                               "duration": (j.get("params") or {}).get("duration"),
                                                "kind": j.get("kind"), "what": j.get("label")}
                 for j in reversed(jobs) if j["id"] in ids]
 
     async def cancel_take_jobs(self, project_id: str) -> list[dict]:
         results = []
         for job in list(self.jobs.data):
-            if owner(job) != project_id or job.get("kind") not in ("take", "asset"):
+            if owner(job) != project_id or job.get("kind") not in ("take", "asset", "describe"):
                 continue
             if job["status"] not in ("awaiting_client", "queued", "running", *UNCONFIRMED):
                 continue
@@ -696,9 +721,11 @@ class Director:
                     cancelled = job["status"] == "cancelling" and job.get("cancel_pending")
                     job.update(status="cancelled" if cancelled else "error",
                                error=None if cancelled else "Job disappeared from ComfyUI (restarted?)", finished=now())
+                    self._tell_loop(job)
                     changed = True
                 continue
             await self._finish(job, hist)
+            self._tell_loop(job)
             changed = True
         if changed:
             async with self.lock:
@@ -752,6 +779,12 @@ class Director:
             return
         outputs = hist.get("outputs") or {}
         kind = job.get("kind")
+        if kind == "describe":
+            import evidence
+            answers = evidence.read_answers(outputs, job.get("holds"))
+            job.update(status="done" if answers else "error", finished=now(), progress=100, answers=answers,
+                       error=None if answers else "The local model returned no text")
+            return
         if kind in ("asset", "take"):
             extensions = IMAGE_EXT if kind == "asset" else VIDEO_EXT
             save = job.get("save_node")

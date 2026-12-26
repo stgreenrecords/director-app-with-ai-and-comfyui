@@ -28,6 +28,10 @@ Both were read on 2026-12-22. The skill restates them in our own words; no passa
 | The lens table, aperture wording, exposure sentences, colour and grade wording, traces of the camera, the behaviour of people, the table of what looks artificial | Our own working practice. Neither page gives aperture values or grading terms |
 | The order of sentences and the prompt for each kind of asset | Our own, fitted to Director's assets and to still-prompt-composition |
 
+## Ideogram 4.6
+
+`references/ideogram.md` was written from the notes inside the two Comfy Org workflow templates (`image_ideogram_4_6_text_to_image`, `image_ideogram_4_6_image_edit`) and from the descriptions of ComfyUI's own Ideogram nodes, read on 25 December 2026. The advice for each kind of asset is our own, fitted to Director's assets.
+
 ## Not settled by the pages
 
 - Neither page says how many of the reference images can hold a person's identity at once.
@@ -37,4 +41,4 @@ Both were read on 2026-12-22. The skill restates them in our own words; no passa
 
 ## When the model changes
 
-`references/nano-banana.md` is the only file tied to one model. A different image model gets its own page beside it and its own entry in `IMAGE_GUIDANCE` in `server/prompting.py`; `photorealism.md` and `SKILL.md` stay.
+`references/nano-banana.md` and `references/ideogram.md` are the only files tied to one model. A different image model gets its own page beside it and its own entry in `IMAGE_GUIDANCE` in `server/prompting.py`; `photorealism.md` and `SKILL.md` stay.

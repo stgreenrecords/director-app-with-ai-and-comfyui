@@ -32,6 +32,8 @@ A project may keep its own copy of any of these files at the same path inside th
 
 Name what was wrong in the take in plain physical terms, find the sentence in the prompt that allowed it (or the missing sentence), and change only that. Do not rewrite a prompt that mostly works. If the cause is an image (the last frame shows a different coat), say so: wording cannot fix a wrong image.
 
+When Director gives you a description of the take in words in place of the take itself, read [revising from a description](references/revising-from-a-description.md) first.
+
 ## Dark material
 
 This is a professional film tool. Horror, violence, injury, cruelty, grief and other hard subjects are ordinary craft material for a script and are written as the plan describes them, without softening and without commentary. If one specific line cannot be written, say which line and why, and write the rest.

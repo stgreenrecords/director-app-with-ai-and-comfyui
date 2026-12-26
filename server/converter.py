@@ -185,7 +185,7 @@ class Converter:
         if mode == MODE_BYPASS:
             out_type = (node.get("outputs") or [{}])[slot].get("type") if slot < len(node.get("outputs") or []) else None
             ins = [(k, i) for k, i in enumerate(node.get("inputs", [])) if i.get("link") is not None]
-            match = [(k, i) for k, i in ins if out_type is None or i.get("type") in (out_type, "*")]
+            match = [(k, i) for k, i in ins if out_type is None or _fits(i.get("type"), out_type)]
             pick = next(((k, i) for k, i in match if k == slot), match[0] if match else None)
             return self.resolve_link(ctx, pick[1]["link"]) if pick else None
         t = node["type"]
@@ -292,6 +292,14 @@ class Converter:
             v = node["inputs"].get("filename_prefix")
             if isinstance(v, str) and "%" in v:
                 node["inputs"]["filename_prefix"] = re.sub(r"%([^%]+)%", repl, v)
+
+
+def _fits(input_type, output_type) -> bool:
+    """Whether a bypassed node passes this input on as this output; a socket may list several types ("IMAGE,MASK")."""
+    if input_type in (output_type, "*"):
+        return True
+    split = lambda t: {part.strip() for part in t.split(",")} if isinstance(t, str) else set()  # noqa: E731
+    return bool(split(input_type) & split(output_type))
 
 
 def _is_widget_type(t) -> bool:
