@@ -258,7 +258,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_video_jobs_are_told_apart_by_model_and_kind(self):
         self.assertEqual(pipeline.VIDEO_ROLES, ["video_ltx", "video_ltx_first", "video_ltx_audio", "video_minimax", "video_minimax_first_last",
-                                                "video_minimax_first"])
+                                                "video_minimax_first", "video_seedance", "video_seedance_first_last"])
         self.assertEqual({pipeline.ROLES[r]["kind"] for r in pipeline.VIDEO_ROLES},
                          {"first_last", "first", "first_audio", "pictures"})
         every = {role: True for role in pipeline.VIDEO_ROLES}

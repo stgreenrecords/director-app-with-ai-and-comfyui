@@ -103,6 +103,9 @@ class ComfyClient:
     async def upload_image(self, path: Path, name: str, subfolder: str) -> str:
         return await self._upload_input(path, name, subfolder, "image/png")
 
+    async def upload_video(self, path: Path, name: str, subfolder: str) -> str:
+        return await self._upload_input(path, name, subfolder, "video/mp4")
+
     async def upload_audio(self, path: Path, name: str, subfolder: str) -> str:
         content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
         return await self._upload_input(path, name, subfolder, content_type)

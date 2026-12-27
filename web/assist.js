@@ -38,17 +38,19 @@ function paintAssist() {
 async function writePrompt() {
   if (assist.busy || !gen.info) return;
   const family = gen.info.family;
-  gen.prompts[family] = $("#gen-prompt").value;
-  const other = Object.entries(gen.prompts).find(([name, text]) => name !== family && text && text.trim());
+  gen.prompts[promptKey()] = $("#gen-prompt").value;
+  const other = Object.entries(gen.prompts).find(([name, text]) => name !== promptKey() && text && text.trim());
   const images = gen.images.map((image, index) => ({ image, use: usage(index) })).filter(item => item.use.used && !item.image.missing)
     .map(item => ({ token: item.image.token, name: item.image.name,
-      use: family === "MiniMax H3" ? `<${item.use.text}> reference picture` : `${item.use.text} guide image` }));
+      use: family === "Seedance 2.6" && gen.info.kind === "pictures" ? `${item.use.text} reference picture`
+        : family === "MiniMax H3" ? `<${item.use.text}> reference picture` : `${item.use.text} guide image` }));
   assist.busy = true;
   paintAssist();
   $("#gen-suggestion").hidden = true;
   try {
     const result = await api("/api/assistant/prompt", {
       provider: $("#assistant").value, family, workflow_kind: gen.info.kind,
+      reference_video: Boolean(referenceClip("video")), reference_voice: Boolean(referenceClip("voice")),
       shot_id: $("#gen-shot").value || null, shot: $("#gen-shot").value ? $("#gen-shot").selectedOptions[0].textContent : "", images,
       duration: $("#gen-duration").value || null, instruction: $("#gen-instruction").value,
       draft: $("#gen-prompt").value, other: other ? { family: other[0], text: other[1] } : null });

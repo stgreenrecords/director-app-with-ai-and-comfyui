@@ -39,11 +39,14 @@ FIT_SCHEMA = {
 # read from the skills shipped with Director.
 SOUND = ".claude/skills/video-prompting/references/sound-design.md"
 DEFAULT_GUIDANCE = {
+    "Seedance 2.6": [".claude/skills/video-prompting/SKILL.md",
+                     ".claude/skills/video-prompting/references/seedance.md", SOUND],
     "LTX": [".claude/skills/video-prompting/SKILL.md", ".claude/skills/video-prompting/references/ltx.md", SOUND],
     "MiniMax H3": [".claude/skills/video-prompting/SKILL.md", ".claude/skills/video-prompting/references/minimax.md",
                    SOUND],
 }
-MODEL_TEXT = {"LTX": "LTX 2.5 (local ComfyUI)", "MiniMax H3": "MiniMax H3 Ref2VA (local ComfyUI)"}
+MODEL_TEXT = {"Seedance 2.6": "Seedance 2.6 (ComfyUI partner node)",
+              "LTX": "LTX 2.5 (local ComfyUI)", "MiniMax H3": "MiniMax H3 Ref2VA (local ComfyUI)"}
 # Guidance for the prompt of one still image (a first or last frame, a location view, a character or prop
 # reference): first what the picture holds (still-prompt-composition), then how to write it for the image model
 # and as a photograph (image-prompting). It is kept apart from DEFAULT_GUIDANCE, which lists the video models
@@ -61,12 +64,14 @@ def _image_pages(model_page: str) -> list[str]:
             ".claude/skills/image-prompting/references/photorealism.md"]
 
 
-IMAGE_GUIDANCE = {IMAGE: _image_pages("nano-banana.md"), IMAGE_IDEOGRAM: _image_pages("ideogram.md")}
+IMAGE_SEEDREAM = "Image · Seedream 5.5"
+IMAGE_GUIDANCE = {IMAGE: _image_pages("nano-banana.md"), IMAGE_IDEOGRAM: _image_pages("ideogram.md"),
+                  IMAGE_SEEDREAM: _image_pages("seedream.md")}
 
 
 def load_image_guidance(project_root, configured=None, shared_root=None, engine=None) -> list[dict]:
     """The still-image skills' text sent with every request for an image prompt: [{"file", "text"}]."""
-    key = IMAGE_IDEOGRAM if engine == "ideogram" else IMAGE
+    key = {"ideogram": IMAGE_IDEOGRAM, "seedream": IMAGE_SEEDREAM}.get(engine, IMAGE)
     return load_guidance(project_root, key, {**IMAGE_GUIDANCE, **(configured or {})}, shared_root)
 
 
@@ -87,7 +92,10 @@ def load_guidance(project_root, family: str, configured=None, shared_root=None) 
     are read from shared_root, the folder Director's skills are installed in."""
     own = Path(project_root)
     entries, seen, used = [], set(), 0
-    for item in (configured or DEFAULT_GUIDANCE).get(family, []):
+    pages = configured or DEFAULT_GUIDANCE
+    if family == "Seedance 2.6" and family not in pages:
+        pages = DEFAULT_GUIDANCE
+    for item in pages.get(family, []):
         spec, _, section = item.partition("#")
         root = own
         if shared_root and spec.startswith(".claude/skills/"):
@@ -118,7 +126,7 @@ def load_guidance(project_root, family: str, configured=None, shared_root=None) 
 
 def prompt_request(family: str, shot: str, images: list[dict], duration, instruction: str, draft: str, other: dict,
                    guidance: list[dict], plan: str = "", blurb: str = "this project", stitch: str = "",
-                   cards: list[dict] | None = None) -> str:
+                   cards: list[dict] | None = None, *, workflow_kind=None) -> str:
     """cards: craft helper cards (see helpers.py); they follow the model's own guidance."""
     cards = cards or []
     lines = [
@@ -128,8 +136,10 @@ def prompt_request(family: str, shot: str, images: list[dict], duration, instruc
         "- The director is the only creative authority. Keep the action, the order of events, the exact dialogue, the "
         "cut structure and the camera intent they give. Add no story, dialogue, music or events of your own.",
         "- Follow the guidance at the end exactly; it is this project's own skill and rule text for this model.",
-        "- Look at the attached images. When you first name a character, describe the appearance and wardrobe that is "
-        "actually visible in them. Do not describe things the images contradict.",
+        ("- Use attached pictures only for their assigned roles. Keep the intended changes. Describe the path "
+         "between endpoints without repeating a full character brief." if family == "Seedance 2.6" else
+         "- Look at the attached images. When you first name a character, describe the appearance and wardrobe that is "
+         "actually visible in them. Do not describe things the images contradict."),
         "- Write the sound design as part of the prompt, following the sound design guidance: the exact dialogue with "
         "its speaker and delivery, the sounds the visible action makes, the ambience of the place, and any silence or "
         "designed sound the plan asks for. Put it where this model expects sound. Add no music or designed sound the "
@@ -142,6 +152,11 @@ def prompt_request(family: str, shot: str, images: list[dict], duration, instruc
         "", "Return `prompt` (ready to paste into the workflow), `notes` (short points: what you changed, assumed or "
         "could not resolve) and `questions` (things only the director can decide; may be empty).",
         "", "== Shot ==", f"Shot: {shot or 'unnamed'}", f"Target model: {MODEL_TEXT.get(family, family)}"]
+    if family == "Seedance 2.6":
+        reference_mode = workflow_kind == "pictures"
+        lines.append("Use reference mode. Address each attached picture by its @imageN tag in the order below."
+                     if reference_mode else
+                     "Use first and last frame mode. Describe the path between the endpoints without reference tags.")
     if duration:
         lines.append(f"Duration set in the workflow: {duration} s")
     if images:

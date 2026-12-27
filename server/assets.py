@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import helpers
 import language
-from compose import save_nodes
+from compose import PARTNER_MAX_SEED, save_nodes
 import json
 import random
 import re
@@ -493,7 +493,7 @@ class AssetStudio:
         prefix = f"{self.inbox.prefix}/assets/{self.inbox.slug(shot['name'])}/{self.inbox.slug(need_id)}"
         jobs = []
         for _ in range(int(count)):
-            seed = random.randint(0, 2 ** 48)
+            seed = random.randint(0, PARTNER_MAX_SEED if engine == "seedream" else 2 ** 48)
             api = build(text, names, seed, need["aspect"], prefix)
             job = {"id": secrets.token_hex(6), "kind": "asset", "shot_key": "ASSETS", "role": "image", "shot_id": shot_id,
                    "project": self.cfg.get("project_id"),
@@ -538,7 +538,8 @@ class AssetStudio:
         sizes = self._sizes(refs) if role == "image_ideogram_edit" else None
         generator = loaded["api"][loaded["generator"]]
         kind = generator["class_type"]
-        model = {NANO_BANANA_3: "Nano Banana 3", IDEOGRAM_PROMPT: "Ideogram 4.6"}.get(kind) \
+        model = {NANO_BANANA_3: "Nano Banana 3", IDEOGRAM_PROMPT: "Ideogram 4.6",
+                 "ByteDanceSeedreamNodeV3": "Seedream 5.5"}.get(kind) \
             or generator["inputs"].get("model") or kind
 
         def build(text, names, seed, aspect, prefix):
@@ -607,7 +608,9 @@ class AssetStudio:
             "from the middle of the action.",
             "- Take wardrobe, state, camera position, light, colour grade and mood from the shot plan below. Invent no "
             "story facts, no extra people and no objects the plan does not mention.",
-            "- Photorealistic film still, no text, captions, borders or watermarks in the image.",
+            "- For partial references, keep only the properties assigned to each image. A material sample supplies "
+            "surface detail alone. For edits name the change and what stays fixed.",
+            "- Photorealistic film still. Include only explicitly requested lettering. Keep its exact spelling.",
             *guided, *helpers.rule(cards or [], "prompt"),
             "- If the plan is missing something the image depends on, or a reference image contradicts the plan, say so "
             "in notes or questions instead of guessing.", *language.answer_rule(), *language.prompt_rule(), "",
@@ -723,7 +726,7 @@ class AssetStudio:
         prefix = f"{self.inbox.prefix}/assets/library/{self.inbox.slug(target['id'])}"
         jobs = []
         for _ in range(int(count)):
-            seed = random.randint(0, 2 ** 48)
+            seed = random.randint(0, PARTNER_MAX_SEED if engine == "seedream" else 2 ** 48)
             job = {"id": secrets.token_hex(6), "kind": "asset", "scope": "library", "shot_key": "ASSETS", "role": "image",
                    "project": self.cfg.get("project_id"),
                    "shot_id": None, "shot": "Library", "need": target["id"], "label": f"{target['title']} \u00b7 image",

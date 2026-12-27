@@ -13,6 +13,12 @@ import re
 
 REFERENCE_PREFIX = "ref_images.ref_image_"
 MAX_PICTURES = 5
+SEEDANCE = "Seedance 2.6"
+SEEDANCE_REF = "ByteDance2ReferenceNodeV2"
+SEEDANCE_FRAMES = "ByteDance2FirstLastFrameNode"
+SEEDANCE_PREFIX = "model.reference_images.image_"
+SEEDANCE_ROLES = {"video_seedance": SEEDANCE_REF, "video_seedance_first_last": SEEDANCE_FRAMES}
+PARTNER_MAX_SEED = 2 ** 31 - 1
 
 
 class ComposeError(ValueError):
@@ -38,7 +44,7 @@ def _literal_owner(api: dict, node_id: str, key: str, depth=0):
 def seed_slots(api: dict) -> list[tuple[str, str]]:
     slots = []
     for node_id, node in api.items():
-        for key in ("noise_seed", "seed"):
+        for key in ("noise_seed", "seed", "model.seed"):
             if key in (node.get("inputs") or {}):
                 owner = _literal_owner(api, node_id, key)
                 if owner and isinstance(api[owner[0]]["inputs"][owner[1]], int) and owner not in slots:
@@ -136,7 +142,7 @@ def describe(api: dict, generation: dict, bindings: dict | None = None) -> dict:
     duration_nodes = [soundtrack["duration_node"]] if soundtrack else titled(graph, r"\bduration\b")
     duration = _selected(duration_nodes, bindings, "duration")
     picture_nodes = [node_id for node_id, node in graph.items()
-                     if any(key.startswith(REFERENCE_PREFIX) for key in node.get("inputs") or {})]
+                     if any(key.startswith((REFERENCE_PREFIX, SEEDANCE_PREFIX)) for key in node.get("inputs") or {})]
     picture = _selected(picture_nodes, bindings, "pictures")
     slots = []
     for entry in generation.get("inputs") or []:
@@ -178,7 +184,7 @@ def describe(api: dict, generation: dict, bindings: dict | None = None) -> dict:
 
 
 def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=None, images=None, pictures=None,
-            prefix=None, bindings=None, audio=None) -> tuple[dict, dict]:
+            prefix=None, bindings=None, audio=None, reference_video=None, reference_voice=None) -> tuple[dict, dict]:
     """-> (new API prompt, record of what was set). `images` maps slot ("first"/"last") to a ComfyUI input
     name; `pictures` is the full ordered list of ComfyUI input names for a reference-picture workflow."""
     info = describe(api, generation, bindings)
@@ -193,7 +199,25 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
     slots = seed_slots(new)
     if not slots:
         raise ComposeError("This take's workflow has no seed that Director can change")
-    seed = random.randint(0, 2 ** 48) if seed is None else int(seed)
+    seedance = info["family"] == SEEDANCE
+    if seedance:
+        duration_id = chosen.get("duration")
+        generator = next((node for node in new.values() if node["class_type"] in SEEDANCE_ROLES.values()), None)
+        if (not generator or not duration_id or new[duration_id]["class_type"] != "PrimitiveInt"
+                or generator["inputs"].get("model.duration") != [duration_id, 0]):
+            raise ComposeError("Use the Seedance workflow with a connected integer Duration control.")
+        if duration in (None, ""):
+            duration = info["duration"]
+        limits = {"image": len(pictures or []) if generator["class_type"] == SEEDANCE_REF else 0,
+                  "video": int(bool(reference_video)), "audio": int(bool(reference_voice))}
+        for match in re.finditer(r"@(image|video|audio)(\d+)\b", prompt or info["prompt"] or "", re.I):
+            kind, number = match.groups()
+            if len(number) != 1 or not 1 <= int(number) <= limits[kind.lower()]:
+                raise ComposeError(f"No input matches {match[0]}. Check your references and prompt.")
+    limit = PARTNER_MAX_SEED if seedance else 2 ** 48
+    seed = random.randint(0, limit) if seed is None else int(seed)
+    if seedance and not 0 <= seed <= limit:
+        raise ComposeError("The Seedance seed must fit in a non-negative 31-bit integer.")
     for offset, (node_id, key) in enumerate(slots):
         new[node_id]["inputs"][key] = seed + offset
     record["seed"] = seed
@@ -204,7 +228,7 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
             raise ComposeError("Director cannot find where this workflow takes its prompt")
         inputs = node["inputs"]
         key = "value" if str(node.get("class_type", "")).startswith("Primitive") else next(
-            (k for k in ("text", "prompt") if isinstance(inputs.get(k), str)), None)
+            (k for k in ("text", "prompt", "model.prompt") if isinstance(inputs.get(k), str)), None)
         if key is None:
             raise ComposeError("This workflow's prompt is not a plain text input")
         inputs[key] = prompt
@@ -222,6 +246,8 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
             raise ComposeError("Give a numeric duration in seconds") from error
         if not math.isfinite(value) or value <= 0 or value > 30:
             raise ComposeError("Duration must be between 0 and 30 seconds")
+        if seedance and (value < 4 or not value.is_integer()):
+            raise ComposeError("Seedance 2.6 needs a whole number of seconds from 4 to 30.")
         whole_seconds = isinstance(current, int) and not duration_node["class_type"].startswith("PrimitiveFloat")
         if whole_seconds and not value.is_integer():
             raise ComposeError("This workflow requires a whole number of seconds")
@@ -247,11 +273,13 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
         holder = chosen.get("pictures")
         if holder is None:
             raise ComposeError("This workflow does not take reference pictures")
-        if not 1 <= len(pictures) <= MAX_PICTURES:
+        minimum = 0 if reference_video and new[holder]["class_type"] == SEEDANCE_REF else 1
+        if not minimum <= len(pictures) <= MAX_PICTURES:
             raise ComposeError(f"Give between 1 and {MAX_PICTURES} reference pictures")
         inputs = new[holder]["inputs"]
+        ref_prefix = SEEDANCE_PREFIX if new[holder]["class_type"] == SEEDANCE_REF else REFERENCE_PREFIX
         old = set()
-        for key in [k for k in inputs if k.startswith(REFERENCE_PREFIX)]:
+        for key in [k for k in inputs if k.startswith(ref_prefix)]:
             if is_link(inputs[key]):
                 old.add(str(inputs[key][0]))
             del inputs[key]
@@ -265,9 +293,21 @@ def compose(api: dict, generation: dict, *, seed=None, prompt=None, duration=Non
             node_id = f"director_picture_{index + 1}"
             new[node_id] = {"class_type": "LoadImage", "inputs": {"image": name},
                             "_meta": {"title": f"Director · Picture {index + 1}"}}
-            inputs[f"{REFERENCE_PREFIX}{index}"] = [node_id, 0]
+            inputs[f"{ref_prefix}{index + 1 if ref_prefix == SEEDANCE_PREFIX else index}"] = [node_id, 0]
         record["pictures"] = list(pictures)
 
+    if reference_video or reference_voice:
+        holder = chosen.get("pictures")
+        if not holder or new[holder]["class_type"] != SEEDANCE_REF:
+            raise ComposeError("Use Seedance reference mode for a video or voice reference.")
+        for name, kind, key, slot in (
+            (reference_video, "LoadVideo", "file", "model.reference_videos.video_1"),
+            (reference_voice, "LoadAudio", "audio", "model.reference_audios.audio_1"),
+        ):
+            if name:
+                loader = f"director_reference_{key}"
+                new[loader] = {"class_type": kind, "inputs": {key: name}}
+                new[holder]["inputs"][slot] = [loader, 0]
     if prefix:
         if not output:
             raise ComposeError("This workflow has no video save node")

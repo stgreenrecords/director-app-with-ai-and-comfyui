@@ -477,7 +477,7 @@ def parse_generation(metadata, take_path=None, input_dir=COMFY_INPUT):
                 roles.setdefault(source, []).append({"role": "frame guide", "node": nid, "node_type": kind,
                                                      "frame_idx": 0, "strength": value(inputs.get("strength"))})
         references = [key for key in sorted(inputs, key=_natural)
-                      if key.startswith("ref_images") and _is_link(inputs[key])]
+                      if key.startswith(("ref_images", "model.reference_images.image_")) and _is_link(inputs[key])]
         for position, key in enumerate(references, 1):
             for source in loaders(inputs[key]):
                 roles.setdefault(source, []).append({
@@ -493,7 +493,7 @@ def parse_generation(metadata, take_path=None, input_dir=COMFY_INPUT):
                     if isinstance(inputs.get(strength), (int, float)):
                         entry["strength"] = inputs[strength]
                 models.append(entry)
-            if key in ("text", "prompt") and isinstance(resolved, str) and resolved.strip():
+            if key in ("text", "prompt", "model.prompt") and isinstance(resolved, str) and resolved.strip():
                 source = str(raw_value[0]) if _is_link(raw_value) else nid
                 add_text(source, resolved, text_roles.get(nid) or ("positive" if "TextEncode" not in kind else None))
         if kind.startswith("Primitive") and not _is_link(inputs.get("value")):
@@ -527,7 +527,10 @@ def parse_generation(metadata, take_path=None, input_dir=COMFY_INPUT):
 
     family = "unknown"
     names = " ".join(model["file"].lower() for model in models)
-    if "minimax" in names:
+    if any(n.get("class_type") in ("ByteDance2ReferenceNodeV2", "ByteDance2FirstLastFrameNode")
+           and n.get("inputs", {}).get("model") == "Seedance 2.6" for n in prompt.values()):
+        family = "Seedance 2.6"
+    elif "minimax" in names:
         family = "MiniMax H3"
     elif "ltx" in names:
         family = "LTX"

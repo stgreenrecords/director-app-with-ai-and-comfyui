@@ -166,6 +166,8 @@ class TakeLoops:
         if not setup or not setup.get("prompt") or not str(setup.get("base") or "").startswith("wf:"):
             raise LoopError("Queue a take for this shot first, so that it has a saved setup to repeat")
         self.director.bridge.require()
+        if new_takes and self.pipeline_family(setup["base"]) == "Seedance 2.6":
+            raise LoopError("For Seedance, allow zero new takes to check existing takes. Queue paid takes manually.")
         state = {"shot_id": shot_id, "status": "running", "provider": provider, "max_new": max(0, min(30, int(new_takes))),
                  "new_takes": 0, "family": self.pipeline_family(setup["base"]), "started": now(), "reason": None,
                  "models": {"vision": models["vision"], "speech": models["speech"]}, "error": None, "rounds": [],

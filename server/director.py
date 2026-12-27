@@ -372,7 +372,7 @@ class Director:
         digest = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
         return await self.comfy.upload_image(path, f"{digest}_{path.name}", self.cfg["comfy_input_subfolder"])
 
-    async def queue_takes(self, inbox, shelf, body: dict, pipeline=None) -> list[dict]:
+    async def queue_takes(self, inbox, shelf, body: dict, pipeline=None, *, confirm_spend=False) -> list[dict]:
         """Queue `count` new seeds of the workflow stored in an existing take, with optional changes."""
         import compose
         self.bridge.require()
@@ -402,7 +402,33 @@ class Director:
             raise BlockedError(f"Choose the workflow node for {', '.join(absent)} before queueing")
         branch = compose.upstream(api, info["bindings"]["output"])
         paid = self.paid_nodes(branch if len(branch) > 1 else api)
-        if paid:
+        seedance_node = compose.SEEDANCE_ROLES.get(base_id.removeprefix("wf:")) if base_id.startswith("wf:") else None
+        video, voice = body.get("reference_video"), body.get("reference_voice")
+        if (video or voice) and seedance_node != compose.SEEDANCE_REF:
+            raise BlockedError("Video and voice references require Seedance reference mode.")
+        if seedance_node:
+            nodes = [n for n in branch.values() if n["class_type"] == seedance_node]
+            if (paid != [seedance_node] or len(nodes) != 1
+                    or nodes[0]["inputs"].get("model") != compose.SEEDANCE):
+                raise BlockedError("Choose the matching Seedance 2.6 workflow in Setup.")
+            if confirm_spend is not True or body.get("count", 1) != 1:
+                raise BlockedError("Confirm one paid Seedance take in the shot's Generate dialog.")
+            if not str(body.get("prompt") or "").strip():
+                raise BlockedError("Write a prompt for the Seedance take.")
+            if seedance_node == compose.SEEDANCE_REF:
+                selected = body.get("pictures") or []
+                if body.get("images") or not (selected or video) or len(selected) > compose.MAX_PICTURES or not all(selected):
+                    raise BlockedError("Choose a video or up to five reference pictures for Seedance.")
+                if video or voice:
+                    shot = body.get("shot_id")
+                    inbox.sequence_shot(shot)
+                    if video:
+                        video = await asyncio.to_thread(soundtrack.reference_name, inbox.cfg, shot, video, "video")
+                    if voice:
+                        voice = await asyncio.to_thread(soundtrack.reference_name, inbox.cfg, shot, voice, "voice")
+            elif body.get("pictures") or not all((body.get("images") or {}).get(slot) for slot in ("first", "last")):
+                raise BlockedError("Choose a first and a last frame for Seedance.")
+        elif paid or info["family"] == compose.SEEDANCE:
             raise BlockedError(f"This take was made with a hosted, paid node ({', '.join(paid)}). "
                                "Batch generation in Director is for local models only.")
         try:
@@ -431,7 +457,7 @@ class Director:
             if info["kind"] == "first_audio" and (first_frame := (body.get("images") or {}).get("first")):
                 shelf.path(first_frame)
             images = {slot: await self._shelf_input(shelf, token) for slot, token in (body.get("images") or {}).items() if token}
-            pictures = None
+            pictures = [] if seedance_node == compose.SEEDANCE_REF else None
             if body.get("pictures") is not None:
                 pictures = [await self._shelf_input(shelf, token) for token in body["pictures"] if token]
         except KeyError as e:
@@ -459,7 +485,7 @@ class Director:
             try:
                 new_api, record = compose.compose(api, generation, prompt=prompt, duration=duration,
                                                   images=images or None, pictures=pictures, prefix=prefix, bindings=bindings,
-                                                  audio=audio)
+                                                  audio=audio, reference_video=video, reference_voice=voice)
             except compose.ComposeError as e:
                 raise BlockedError(str(e)) from e
             job = {"id": secrets.token_hex(6), "kind": "take", "shot_key": "TAKES", "shot": shot, "shot_id": shot_id, "role": "video",

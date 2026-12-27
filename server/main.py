@@ -909,6 +909,9 @@ async def sequence_queue(body: dict = Body(...)):
                 if not saved or not saved.get("prompt"):
                     entries.append({"shot": shot["name"], "why": "This shot has no saved setup"})
                     continue
+                if saved.get("base") in ("wf:video_seedance", "wf:video_seedance_first_last"):
+                    entries.append({"shot": shot["name"], "why": "Queue each paid Seedance take in Generate with confirmation."})
+                    continue
                 count = _count(item["count"] if item.get("count") is not None else saved.get("count", 8))
                 entries.append({"shot": shot["name"], "request": {
                     **saved, "shot_id": shot_id, "count": count, "_operation_key": f"{key}:{shot_id}"}})
@@ -1119,7 +1122,10 @@ async def assets_library_target(body: dict = Body(...)):
 async def assets_library_generate(body: dict = Body(...)):
     """The user's click on Generate in the Library: images for a new variant or a new asset, with the image model they picked."""
     try:
-        prompt = await _english(body.get("prompt"), "an image generation model", body.get("provider"))
+        if body.get("engine") == "seedream" and body.get("confirm_spend") is not True:
+            raise BlockedError("Confirm the paid Seedream generation before queueing images.")
+        target = "Seedream 5.5" if body.get("engine") == "seedream" else "an image generation model"
+        prompt = await _english(body.get("prompt"), target, body.get("provider"))
         description = await _english(str(body.get("description") or ""), "an image generation model", body.get("provider"))
         return await STUDIO.generate_library(str(body.get("kind")), str(body.get("asset") or ""),
                                              str(body.get("variant") or ""), description,
@@ -1196,7 +1202,10 @@ async def shot_assets(shot_id: str):
 async def shot_assets_generate(shot_id: str, body: dict = Body(...)):
     """The user's click on Generate: queue images with the image model they picked, through their ComfyUI window."""
     try:
-        prompt = await _english(body.get("prompt"), "an image generation model", body.get("provider"))
+        if body.get("engine") == "seedream" and body.get("confirm_spend") is not True:
+            raise BlockedError("Confirm the paid Seedream generation before queueing images.")
+        target = "Seedream 5.5" if body.get("engine") == "seedream" else "an image generation model"
+        prompt = await _english(body.get("prompt"), target, body.get("provider"))
         queued = await STUDIO.generate(shot_id, str(body.get("need")), int(body.get("count") or 4), prompt,
                                        body.get("refs"), body.get("engine"))
         return {"queued": queued, **STUDIO.needs(shot_id)}
@@ -1312,6 +1321,8 @@ async def sequence_setups():
                 state = "no setup"
             elif role not in JOBS:
                 state = "from a take"
+            elif JOBS[role].get("optional"):
+                state = "manual"
             elif not healthy.get(role):
                 state = "workflow not ready"
             rows.append({"id": shot["id"], "number": number, "name": shot["name"], "state": state,
@@ -1386,7 +1397,7 @@ async def plan_save(shot_id: str, body: dict = Body(...)):
 
 def _loop_guidance(cfg, family: str) -> list[dict]:
     """How prompts for this model are written: the model's own page only, to keep the request short."""
-    page = {"LTX": "ltx.md", "MiniMax H3": "minimax.md"}.get(family)
+    page = {"LTX": "ltx.md", "MiniMax H3": "minimax.md", "Seedance 2.6": "seedance.md"}.get(family)
     wanted = {family: [".claude/skills/video-prompting/references/revising-from-a-description.md"]
               + ([f".claude/skills/video-prompting/references/{page}"] if page else [])}
     return prompting.load_guidance(cfg["project_root"], family, wanted, shared_root=APP_DIR)
@@ -1580,7 +1591,7 @@ async def assistant_prompt(body: dict = Body(...)):
     import asyncio
     family = body.get("family")
     if family not in prompting.DEFAULT_GUIDANCE:
-        _err(ValueError("Prompt help is available for LTX and MiniMax H3 workflows"))
+        _err(ValueError("Prompt help is available for LTX, MiniMax H3 and Seedance 2.6 workflows"))
     guidance, cards = _guidance(family), _craft_cards("video")
     images, files = [], []
     try:
@@ -1602,6 +1613,10 @@ async def assistant_prompt(body: dict = Body(...)):
     except FileNotFoundError as e:
         _err(e, 409)
     instruction = str(body.get("instruction") or "")
+    if family == "Seedance 2.6" and body.get("workflow_kind") == "pictures":
+        media = [tag for key, tag in (("reference_video", "@video1"), ("reference_voice", "@audio1")) if body.get(key)]
+        instruction = ("Reference mode. Additional connected inputs: " + (", ".join(media) or "none")
+                       + ". Their content is not visible to you. Use the director's notes for their roles.\n" + instruction)
     if family == "LTX" and body.get("workflow_kind") == "first_audio":
         instruction = ("This is an audio-conditioned music-video shot. The soundtrack is already fixed. "
                        "Describe only visible performance, movement, framing and camera timing. "
@@ -1609,7 +1624,7 @@ async def assistant_prompt(body: dict = Body(...)):
     request = prompting.prompt_request(family, str(body.get("shot") or ""), images, body.get("duration"),
                                        instruction, str(body.get("draft") or ""),
                                        body.get("other") or {}, guidance + stitch_skill, plan_text,
-                                       workspace().cfg.get("project_blurb") or "this project", stitch, cards)
+                                       workspace().cfg.get("project_blurb") or "this project", stitch, cards, workflow_kind=body.get("workflow_kind"))
     try:
         result = await asyncio.to_thread(ASSISTANT.run, body.get("provider"), request, files, prompting.PROMPT_SCHEMA)
     except AssistantError as e:
@@ -1704,8 +1719,11 @@ async def take_generate(body: dict = Body(...)):
                 before = current.setups.load(shot_id) if shot_id else None
                 request = {**body, "_operation_key": key}
                 if body.get("prompt"):
-                    request["prompt"] = await _english(body["prompt"], "a video generation model", body.get("provider"))
-                jobs = await DIRECTOR.queue_takes(current.inbox, current.shelf, request, current.pipeline)
+                    target = JOBS.get(body["base"].removeprefix("wf:"), {}).get("family")
+                    model = "Seedance 2.6" if target == "Seedance 2.6" else "a video generation model"
+                    request["prompt"] = await _english(body["prompt"], model, body.get("provider"))
+                jobs = await DIRECTOR.queue_takes(current.inbox, current.shelf, request, current.pipeline,
+                                                  confirm_spend=body.get("confirm_spend") is True)
                 if shot_id:
                     try:
                         if current.setups.load(shot_id) == before:
@@ -1853,8 +1871,15 @@ async def image_upload(request: Request, filename: str):
 
 @app.post("/api/audio/upload")
 async def upload_soundtrack(request: Request, shot_id: str, filename: str):
-    import tempfile
+    return await _upload_clip(request, shot_id, filename, video=False)
 
+
+@app.post("/api/reference-video/upload")
+async def upload_reference_video(request: Request, shot_id: str, filename: str):
+    return await _upload_clip(request, shot_id, filename, video=True)
+
+
+async def _upload_clip(request: Request, shot_id: str, filename: str, *, video: bool):
     current = workspace()
     try:
         current.inbox.sequence_shot(shot_id)
@@ -1862,7 +1887,9 @@ async def upload_soundtrack(request: Request, shot_id: str, filename: str):
         _gone(e)
     name = Path(filename.replace("\\", "/")).name
     suffix = Path(name).suffix.lower()
-    if suffix not in soundtrack.AUDIO_EXT:
+    if video and suffix != ".mp4":
+        _err(ValueError("Choose an MP4 reference clip."), 422)
+    if not video and suffix not in soundtrack.AUDIO_EXT:
         _err(ValueError("Choose a WAV, MP3, FLAC, M4A, Ogg, Opus or AAC audio file"), 422)
     stem = re.sub(r"[^a-zA-Z0-9._-]", "_", Path(name).stem).strip("._-")[:96] or "soundtrack"
     digest, size = hashlib.sha256(), 0
@@ -1872,19 +1899,32 @@ async def upload_soundtrack(request: Request, shot_id: str, filename: str):
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > soundtrack.MAX_UPLOAD:
-                    _err(ValueError("The soundtrack exceeds the 100 MB upload limit"), 413)
+                    _err(ValueError("The clip exceeds the 100 MB upload limit"), 413)
                 digest.update(chunk)
                 file.write(chunk)
         try:
-            length = await asyncio.to_thread(soundtrack.duration, path)
+            length = await asyncio.to_thread(soundtrack.video_duration if video else soundtrack.duration, path)
         except ValueError as e:
             _err(e, 422)
-        group = soundtrack.folder(current.cfg, shot_id)
+        group = (soundtrack.video_folder if video else soundtrack.folder)(current.cfg, shot_id)
+        upload = DIRECTOR.comfy.upload_video if video else DIRECTOR.comfy.upload_audio
         try:
-            stored = await DIRECTOR.comfy.upload_audio(path, f"{digest.hexdigest()[:16]}_{stem}{suffix}", group)
+            stored = await upload(path, f"{digest.hexdigest()[:16]}_{stem}{suffix}", group)
         except Exception as e:
-            _err(ValueError(f"Could not store the soundtrack in ComfyUI's input folder: {e}"), 409)
-    return {"token": f"soundtrack:{Path(stored).name}", "name": name, "duration": length}
+            _err(ValueError(f"Could not store the clip in ComfyUI's input folder: {e}"), 409)
+    source = "video" if video else "soundtrack"
+    return {"token": f"{source}:{Path(stored).name}", "name": name, "duration": length}
+
+
+@app.get("/api/reference-video/file")
+async def reference_video_file(shot_id: str, token: str):
+    current = workspace()
+    try:
+        current.inbox.sequence_shot(shot_id)
+        name = await asyncio.to_thread(soundtrack.reference_name, current.cfg, shot_id, token, "video")
+        return FileResponse(Path(current.cfg["comfy_input_dir"]) / name)
+    except (KeyError, ValueError) as e:
+        _err(e, 404)
 
 
 @app.get("/api/audio/file")

@@ -1,64 +1,66 @@
-# Production techniques: what to add to Director
+# Production techniques for Director
 
-A plan, not a description of existing features. It lists techniques that people making films with AI video models report as useful, compares each one with what Director does today, and names the test that should come before the work.
+These are proposals for Director. The ranking estimates potential benefit. The order of experiments below accounts for dependencies and cost. Current features refer to Director at `d50d672`.
 
-Written on 27 December 2026 from published articles by video creators and from the LTX, MiniMax and ByteDance documentation. Everything is in our own words. The articles are listed at the end.
+Written on 27 December 2026 from creator reports, model documentation and ComfyUI node definitions. The sources are linked below.
 
 ## How far to trust this
 
-- **None of it has been tested in Director yet.** Most articles describe Seedance 2.5, a hosted model. Whether a technique carries over to LTX 2.5, MiniMax H3 or Ideogram 4.6 is an open question unless a line below says otherwise.
+- **No production gain has been measured in Director.** The optional workflows below have offline checks only. Many reports concern Seedance 2.5. Retest each technique on the intended engine.
 - Statements about motion, acting, voices and lip sync are the authors' own. We read text and looked at stills, not at videos.
 - Most published comparisons are one take per version.
 
-Evidence is marked **strong** (several independent authors, partly visible in their stills), **medium** (two or three authors, or one careful measurement) or **weak** (one author, no comparison).
+The evidence column identifies what a source actually shows. A model accepting an input establishes feasibility. A creator's result suggests an experiment. A comparison is specific to its model and setup. None establishes a gain in Director.
 
 ## The list, by expected benefit
 
 | # | Improvement | Fault it addresses | Where it could run | Size | Evidence |
 |---|---|---|---|---|---|
-| 1 | Talking reference clip of a character | Face, build, manner and voice change between shots | MiniMax H3 locally, Seedance | Medium | Strong on Seedance, untested on MiniMax |
-| 2 | Close-up photos of materials beside the main picture | Plastic skin, one surface for everything | Nano Banana 3, Seedream; Ideogram to be tested | Small | Strong that it works; the gain is not measured |
-| 3 | A stated role for every reference | Light, background, pose or extra people leak in | Everywhere | Small | Strong |
-| 4 | Grey 3D blockout that sets camera, positions and cuts | Wrong camera path, people in the wrong places | MiniMax H3, LTX 2.5 with an extra adapter, Seedance | Small first step, large in full | Strong on Seedance; one author on MiniMax, documentation only for LTX |
-| 5 | Regenerate only the bad part of a take | A good take is lost to three bad seconds | First and last frame workflows | Medium | Strong |
-| 6 | Voice first, then the picture | Lines do not fit the shot; pauses are lost | LTX, MiniMax H3, Seedance | Small to start | Strong |
-| 7 | A face portrait, and a separate sheet for body and clothes | Face drift, changed eye colour | Everywhere | Small | Medium |
-| 8 | Edit from the original picture, not from the last edit | Skin and identity wear away | Everywhere | Small | Strong |
-| 9 | Draft, judge, then finish | Full renders spent on wrong motion | LTX, SeedVR2, Seedance | Medium | Strong for drafting, medium for finishing |
-| 10 | Prompt check, and more exact craft rules | Glossy look, pasted-in people, flat acting | Everywhere | Small | Strong |
-| 11 | Take review with more frames and a stored state | Faults between frames; props and sides change at a cut | Everywhere | Medium | Strong |
+| 1 | Talking reference clip of a character | Face, build, manner and voice change between shots | MiniMax H3 locally, Seedance | Medium | Creator reports on Seedance. H3 inputs documented |
+| 2 | Close-up photos of materials beside the main picture | Plastic skin, one surface for everything | Nano Banana 3, Seedream, Ideogram edit | Small | Examples change other variables too |
+| 3 | A stated role for every reference | Light, background, pose or extra people leak in | Workflows with references | Small | Creator reports and existing prompt guidance |
+| 4 | Grey 3D blockout that sets camera, positions and cuts | Wrong camera path, people in the wrong places | MiniMax H3, LTX 2.5 with an extra adapter, Seedance | Small first step, large in full | Seedance comparison, MAGI-2 examples, one H3 motion-clip report, LTX documentation |
+| 5 | Regenerate only the bad part of a take | A good take is lost to three bad seconds | First and last frame workflows | Medium | Two Kling 4.5 examples |
+| 6 | Voice first, then the picture | Lines do not fit the shot or pauses are lost | LTX, MiniMax H3, Seedance | Small to start | Reported offsets on Seedance, LTX audio routing documented |
+| 7 | A face portrait and a separate sheet for body and clothes | Face drift, changed eye colour | Workflows with references | Small | Scored comparison of portrait versus sheet only |
+| 8 | Edit from the original picture | Skin and identity wear away | Image editing | Small | Creator example of a start-frame fix |
+| 9 | Draft, review, then finish | Full renders spent on wrong motion | LTX, SeedVR2, Seedance | Medium | Mixed finishing reports |
+| 10 | Prompt check and more exact craft rules | Glossy look, pasted-in people, flat acting | Prompt writing | Small | Model-specific comparisons and heuristics |
+| 11 | Take review with more frames and a stored state | Faults between frames, props and sides change at a cut | Local review | Medium | Reported missed faults. Sampling strategy untested |
 
 ## 1. Talking reference clip of a character
 
-A short studio clip on plain grey. On the left the whole person turns once; on the right the face speaks one calm line in the final voice. Later shots take face, build, clothes, manner and voice from it, and are told to ignore the studio, the turn, the light and the words.
+Try a short studio clip on plain grey. On the left the whole person turns once. On the right the face speaks one calm line in the intended voice. Ask for face, build, clothes, manner and voice while excluding the studio, turn, light and original words. Check whether the split layout itself leaks into the take.
 
-- Approve the still first. Use a clean recording: no music, echo or second voice.
+- Start with a still chosen by the person. Use one clean, authorized voice without music or room echo.
 - Use a clip without cuts, and one clip per lasting state (wounded, wet, other clothes).
-- Keep it near 5 seconds. MiniMax's hosted API allows 15 seconds for all reference videos together and 15 seconds for all reference audio.
+- Try about five seconds. The [local H3 model card](https://huggingface.co/MiniMaxAI/MiniMax-H3) specifies 2–15 seconds per clip, with separate 15-second totals for video and audio. Check the installed node's handling of paired sound.
 
 **Today.** The `MiniMaxH3ReferenceToVideo` node accepts up to nine pictures, three videos and three audio clips. Director's reference workflow has video and audio inputs, but nothing is connected to them, and `server/compose.py` binds pictures only, five at most. The MiniMax prompt page does not mention `<Video 1>` or `<Audio 1>`.
 
-**To add.** An asset kind for the clip with its voice and state; video and audio bindings; the tags and their roles in the prompt page.
+**To add.** Store the clip, voice and character state together. In the [ComfyUI H3 node](https://github.com/Comfy-Org/ComfyUI/blob/master/comfy_extras/nodes_minimax_h3.py), video frames at 24 fps and the matching soundtrack use separate inputs with the same index (`ref_videos` and `ref_video_audios`). Standalone sound uses `ref_audios`. The paired track consumes an audio number before standalone tracks. Build tags from the actual connections. With one voiced clip and one separate recording, verify that `<Video 1>` has `<Audio 1>` and the separate recording has `<Audio 2>`. Repeat after muting or reordering. Check retained frame count and audio sync after the node trims a clip.
 
-**Limit.** MiniMax cannot combine references with a first or last frame. Each mode has its own model.
+**Limit.** H3-Base uses separate Ref2VA and FL2VA checkpoints for semantic references and first/last frames. A timed guide is a separate experiment. Check whether the installed ComfyUI has `MiniMaxH3AddGuide` and test a guide at the moment of contact against endpoints alone before assuming the two modes can be mixed.
+
+**Availability.** The [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) excludes the EU, UK, South Korea and US. Check that the intended use and territory are covered before planning a local H3 trial. See [MiniMax's deployment guide](https://platform.minimax.io/docs/guides/local-deploy-h3) for separate licensing.
 
 ## 2. Close-up photos of materials
 
 The main picture gives shape and pose. Beside it goes one square macro photo per material, tied to a named part and used for its surface only.
 
-- Order: main picture, face, then materials. About four materials at most.
+- Start with the main picture, then the face if needed, then one to four distinct samples as a trial.
 - The material fills the frame, the object cannot be recognised, the light is even.
-- Two similar samples get blended into one.
-- For creatures, armour and sets, first approve an unpainted grey clay version, then turn it into a photograph in one pass.
-- For close shots of a person, a separate sheet of skin and hair macros does the same job.
+- Watch for similar samples blending into one. Keep the main picture fixed so changes in pose or light are easier to spot.
+- For creatures, armour and sets, let the person choose an unpainted clay version before asking for a photographic pass.
+- For close shots, try a separate sheet of skin and hair macros. Check for changes in age or identity.
 
-**Today.** Up to ten ordered reference images per generation, with no material role.
+**Today.** Up to ten ordered reference images per generation. The [Seedream guide](../skills/image-prompting/references/seedream.md) now explains this use. The role itself is still manual.
 
 **To add.** An asset kind "material" with a macro recipe, a field for the part it belongs to, and a sentence in the frame recipe.
 
 ## 3. A role for every reference
 
-Director stores what each picture, video or sound is for, and writes the "take this, ignore that" sentence itself.
+Store the purpose of each picture, video or sound with the asset's use in this shot. Generate the corresponding instructions from the final input order.
 
 | Role | Take | Ignore |
 |---|---|---|
@@ -70,19 +72,19 @@ Director stores what each picture, video or sound is for, and writes the "take t
 | Talking clip | Face, manner, voice | Studio, turning, words |
 | Blockout | Camera, positions, cuts | Colours, shapes, stiffness |
 
-It should warn when two references claim one role, above all light. When something must not carry over, offer to crop it or cover it: several authors found that this works where "take only the size" did not.
+Flag competing instructions for the same subject, property and moment. Two people can each have a face reference. Two different keys for the same face need clarification. Offer to crop or cover unwanted details in a derived copy.
 
-**Today.** The recipes in `server/assets.py` already write such sentences for people, places and props they add themselves. References the person adds have no role.
+**Today.** `server/assets.py` already writes role sentences for suggested references. The image assistant and `skills/video-prompting/references/minimax.md` ask for the purpose of each numbered input. What is missing is an editable assignment that follows the file through reordering, removal, saving and reloading. Flag stale numbers in hand-written prompts for the person to review.
 
 ## 4. Grey 3D blockout
 
 A scene made of plain blocks at real size, one colour per person, with the planned camera path. In the published stills the planned framing holds with it and changes without it.
 
 - No arms or faces unless a gesture matters, and no small debris. The model copies what it sees.
-- Place the camera slightly further back; results tend to come out tighter.
-- Two people talking do not need one.
+- Try a little extra space at the edges if a test comes out too tight.
+- Start with stills for a simple conversation. Try a blockout when eyelines or occlusion fail.
 - Let the place picture rule the look and the blockout only camera and timing. Describe every person and effect in words. Without this, one author got striped tubes for people and grey boxes for buildings.
-- Leave mouths off the grey figures: a moving grey mouth makes the model talk nonsense.
+- Leave mouths off the grey figures. One author reports that a moving grey mouth makes the model talk nonsense.
 - Mark where each face points, for example with a small white ball, and state how many people are in the shot.
 
 **The cheapest first step is a grey still, not a video.** Save the view of the planned camera from a 3D scene and give it to the image model as the layout, together with the character sheets. In the published pair we looked at, the desk, chair, racks, trolley, clock and doorway stay in the same places. A colour-coded floor plan seen from above is a lighter version of the same idea.
@@ -96,21 +98,23 @@ A scene made of plain blocks at real size, one colour per person, with the plann
 | MiniMax H3 Fun ControlNet | A control video | Described for the text-to-video model; may not combine with identity references |
 | Seedance | The blockout as a reference video | Best documented; paid |
 
-Test one simple scene made in any 3D tool before building a scene editor: first the grey still, then MiniMax, then LTX.
+Test one simple scene made in any 3D tool before building a scene editor: first the grey still, then MiniMax, then LTX. For LTX, match the look still to the opening layout. At 24 fps use an `8k+1` frame guide. The documented workflow shortens 72 frames to 65, enough to move a planned cut. Compare framing and action on the actual output timeline.
 
 ## 5. Regenerate only the bad part
 
-Mark the good span. Director takes the real frames at its edges, makes a 3 to 5 second bridge with a first and last frame workflow, and joins the result. Try cheaper repairs first: trim, then crop, then a bridge, then a new take.
+Mark the damaged interval inside the take. Keep the last good frame before it and the first good frame after it as anchors. Try a trim or crop first. A locked shot with an unchanged background may need only a patch from a clean frame. For a bridge, render between the anchors, count each shared frame once and check direction, speed and sound at both joins. Preserve the original and preview a separate edit.
 
-**Today.** The first and last frame workflows exist. Marking a span, exporting exact frames and joining do not.
+Size the repair in frames. At 24 fps a five-second request in the shipped MiniMax first/last workflow yields a target of 124 frames (`17k+5`). A five-second timeline slot has 120 frames. Preview the difference and choose handles or another cut point before splicing. H3-Base documents 4–15 seconds of output, so a three-second repair may need a longer render.
+
+**Today.** Director has first/last workflows. `server/assets.py` can offer the first or last review JPEG of an approved neighbouring take. The missing pieces are arbitrary full-resolution frames from inside a take, editable in/out points, and a preview of the join that preserves the source timing and chosen soundtrack.
 
 ## 6. Voice first
 
 - Record the line, measure it, and set the shot length from it.
-- One speaking face per shot, roughly ten words or 3 to 8 seconds. Everyone else starts with a closed mouth.
-- Put the clean recording back in the edit. Seedance speaks the line again in its own timing: one author measured lines up to 0.4 seconds off, another a start 0.4 to 0.9 seconds late.
+- As a first test, isolate one speaking face for a short phrase. Keep the listener’s mouth closed. Compare with one continuous exchange before splitting a line.
+- Compare the original recording with the generated track before replacing it in the edit. Authors report offsets of up to 0.4 seconds in one case and late starts of 0.4 to 0.9 seconds in another. Check the end as well as the start.
 
-**Today.** The LTX music-video workflow keeps the supplied sound unchanged and builds the picture to it. Director recommends it only for music videos. If lip movement holds for speech, it could be offered for recorded lines too.
+**Today.** The LTX music-video workflow needs a first frame and uses the supplied clip for conditioning and output. It rounds video length up, so picture can outlast sound. Director recommends it for music videos. Check speech onset, pauses, final consonants and lip movement before offering it for dialogue.
 
 For Seedance, one author found that attaching the recorded line itself, not a voice sample, was the only way to keep a real accent and sync. For an invented character, two authors cut a short sample from a line in an accepted take and attach it to every later shot.
 
@@ -128,7 +132,7 @@ The one scored test we found used 30 stills from Nano Banana Pro:
 | One front portrait | 0.63 | 9 of 10 |
 | Full character sheet | 0.60 | 8 of 10 |
 
-The author calls portrait and sheet a tie. The sheet also changed blue eyes to green, and the score missed it. About ten other authors advise one large face per character and body views without a head, without a controlled comparison.
+The author used SFace with a 0.51 threshold derived from their comparison set and scored against the same portrait used as an input. They called the result a tie. The score missed an eye-colour change. The combined portrait and body sheet was never tested in this comparison. Use a held-out face reference and review eyes, distinctive marks and clothes separately.
 
 **Today.** The `sheet` recipe asks for a front close-up, a waist-up view, two three-quarter views, a profile, a back view and three small expression faces on plain white.
 
@@ -136,85 +140,85 @@ The author calls portrait and sheet a tie. The sheet also changed blue eyes to g
 
 ## 8. Edit from the original
 
-Repeated edits visibly damage skin after five to ten passes. Make one change at a time and return to the original when it fails. Put back only the changed area.
+Keep the original and record each edit's parent. Compare a chain of edits with a fresh edit from the original that includes all intended changes. Check whether earlier changes survive and whether untouched areas drift.
 
 **Today.** The Ideogram edit workflow restores the untouched parts of image 1 when shape and size allow it. Missing: the same for Nano Banana, a count of edits since the original, and "edit from the original".
 
-## 9. Draft, judge, finish
+## 9. Draft, review, finish
 
 1. Write down what would make the take fail.
-2. Render a draft. Judge movement, framing and acting, not skin.
-3. Finish it by **upscaling** (same take, little new detail) or by **rebuilding** from a depth map and the original pictures (real detail, slightly different performance).
+2. Have the person check motion, framing and acting on a draft. Reserve fine skin checks for the delivery scale.
+3. Compare an upscale with a rebuild guided by depth and the original pictures. Check if either changes the face, detail, timing or performance.
 4. Add grain and titles last.
 
-Upscaling does not repair plastic skin. One author tried six upscalers, and none added texture that was missing. Regenerating those shots from better keyframes worked.
+Upscaling may not repair plastic skin. One author tried six upscalers, and none added texture that was missing. Regenerating those shots from better keyframes worked.
 
 **Today.** No finishing step. Local candidates are the LTX 2.5 Refine Details adapter and SeedVR2.
 
 ## 10. Prompt check and craft rules
 
-Much of this is in the craft helpers already. These points are more exact than what we have:
+Much of this is in the craft helpers already. Treat these suggestions as prompts for a comparison. They vary by shot and model.
 
 - **Light.** Name one source, its side and what stays dark. A person looks pasted in when the face is brighter than the surface beside it, or when the feet have no contact shadow.
-- **Skin.** Three to five cues with a place on the face and one flaw. Fifteen look dirty. State the age. Pores only in close shots.
-- **Framing.** Say what touches the top and bottom edge of the picture. In one test, millimetres, f-numbers and "close-up" barely changed the framing. Our recipes rely on millimetres.
-- **Camera.** One move per shot: start, path, speed, end, and what stays still.
+- **Skin.** Start with a few local cues and a small imperfection in a close shot. Check whether added detail reads as dirt or changes apparent age.
+- **Framing.** Try naming what touches the top and bottom edge. In one test, focal length, aperture and shot-size labels barely changed the framing. Director already describes shot size, angle, lens and focus.
+- **Camera.** Start with one move per shot. Specify the start, path, speed, end and what stays still.
 - **Last frame.** Make it by editing the first. One author rejects a pair when walls shift by more than about 3% of the width.
 - **Acting.** Cause, reaction of the body, what the person wants from the partner. "Subtle" alone nearly switched the acting off.
 - **Film looks.** Describe the faults. "VHS", "Super 8" and "anamorphic" alone changed nothing visible in one Seedance test.
 - **Exclusions.** They work for categories such as music or text, and can backfire when they describe a picture.
 
-**To add.** A check in code for empty praise words, two owners of the light, more than one camera move, skin detail in a wide shot, and a line longer than its shot.
+**To add.** Offer optional warnings for vague praise, conflicting light directions, unplanned camera reversals, invisible skin detail and dialogue that exceeds the shot. Compare with the intended plan and allow deliberate exceptions. Check for overlap with camera guidance before adding rules.
 
 ## 11. Take review and state
 
-**Today.** `tools/take_review.py` measures every frame. The general description used by "Match the prompt" is made from eight frames, whatever the length of the take.
+**Today.** `tools/take_review.py` measures every frame. In `server/evidence.py`, the general description uses up to eight frames. Director also looks for brief changes across the take and can send targeted crops and follow-up questions to the local model.
 
 **To add**
 
-- Frames in proportion to the length, with extra ones in the last second.
+- Compare the current method with extra samples around measured events and near the end. Cap the work per take. Record the sample indices and model version. Use a fresh description and comparison for each method because `server/loop.py` can reuse both.
 - A "usable from, to" span on each take.
-- The state at the last usable frame (who stands where, what is in each hand, wounds, light), confirmed by the person and passed to the next shot.
-- A hint when most takes share one fault: the prompt or a reference is then the likely cause.
+- Record the observed state at the last usable frame (position, hand, prop, wounds, light) separately from the plan. Keep occluded details unknown. The person confirms what carries over. If the take or trim changes, flag affected joins for review.
+- Show recurring faults alongside shared inputs so the person can investigate the cause.
 
-## Seedance and Seedream workflows
+Keep "Match the prompt" blind. Local models receive open questions without the prompt or expected state. The assistant compares text only. A match never approves a take.
 
-Both are partner nodes in ComfyUI. They use the person's Comfy account and credits, the same route as Nano Banana 3, so the rule about generating through the person's ComfyUI window holds. Limits below were read from the nodes on 27 December 2026.
+## One short scene before a batch
 
-**Seedance**
+Try these three additions together on a 15–30 second scene with a reverse angle, a moving prop and one spoken line. These are proposals drawn from project notes, with no controlled comparison.
 
-| | 2.6 | 2.5 | 2.5 Draft | 2.5 Flash | 2.0 |
-|---|---|---|---|---|---|
-| Seconds | 4–30 | 4–30 | 4–30 | 4–30 | 4–15 |
-| Resolution | 720p–4K | 480p–4K | 480p | 480p, 720p | 480p–4K |
-| Pictures / videos / sounds | 30 / 10 / 10 | 30 / 10 / 10 | 30 / 10 / 10 | 10 / 5 / 5 | 9 / 3 / 3 |
+1. **Play the plan.** Director's sequence player skips shots without an approved take. Add a separate timed preview using selected stills, explicit placeholders for missing shots and a temporary voice track. Log timing changes before rendering the hardest shot.
+2. **Check the space.** Start with Director's empty location plate. Add a reverse view and mark the fixed landmarks the action depends on. Check the line of sight, screen direction and the side of each landmark across the cut. Mirroring fails in an asymmetric room.
+3. **Hear the cut.** The stitching skill already plans sound across cuts. Preview the line or room tone across two shots with independent sound and picture boundaries. Compare it with a hard audio cut and check for clipped words and doubled ambience.
 
-Proposed workflows: references (`ByteDance2ReferenceNodeV2`); first and last frame (`ByteDance2FirstLastFrameNode`); draft to final (`ByteDance2DraftToFinalVideoNode`, within seven days). Creators find five to eight references practical. Numbers in the prompt must match the order of the files.
+Record which problems the person noticed in the preview and which first appeared in motion. Keep planned timing, rendered duration and the chosen edit separate.
 
-**Seedream** (`ByteDanceSeedreamNodeV3`)
+## Optional workflows in this change
 
-| | 5.5 | 5.0 Pro | 5.0 Flash | 4.5 |
-|---|---|---|---|---|
-| Reference pictures | 10 | 10 | 10 | 10 |
-| Preset sizes | 1K–4K | 1K–2K | 1K–2K | 2K–4K |
+Two model families use three bundled graphs. See [how to run them](../workflows/README.md#optional-partner-workflows) and the [production field guide](production-field-guide.md) for experiments. The nine setup workflows stay unchanged.
 
-It would be a third entry in `IMAGE_ENGINES`. Creators prefer it for turning a layout into a photograph and for combining references. It tends to drop small details.
+- [Seedance 2.6](https://docs.comfy.org/tutorials/partner-nodes/bytedance/seedance-2-6) has separate reference and first/last nodes. Director offers up to five pictures, one MP4 and one voice track in reference mode. The two-frame mode takes endpoints only. Check [prompt examples for each mode](../skills/video-prompting/references/seedance.md). A 2.5 Draft promotion is a different workflow.
+- [Seedream 5.5](https://docs.byteplus.com/en/docs/ModelArk/seedream-5-5) is a third image engine for new stills and edits with up to ten ordered pictures. See [prompt examples](../skills/image-prompting/references/seedream.md) for layout, texture and preservation. The bundled graph produces opaque 2K images.
+- The [ComfyUI nodes](https://github.com/Comfy-Org/ComfyUI/blob/master/comfy_api_nodes/nodes_bytedance.py) use hosted services through the person's ComfyUI window. Check access, region, permissions for voice and likeness, and the credit cost before a trial. A node appearing in Setup says nothing about account access or output quality.
 
-**Check first:** price in Comfy credits, and availability by country. Some sources say that Seedance 2.5 and Seedream 5.5 are not offered in the United States.
+## Experiments before further implementation
 
-## Tests before building
+Assign each reference a role by hand first. Keep a baseline, input order, model version, actual duration, cost and failures. Hold other choices fixed within each pair. The person picks usable spans. Compare credits and time per usable second, including retries. Repeat close calls before drawing conclusions.
 
-| # | Test | Decides |
+| # | Compare | What to check |
 |---|---|---|
-| 1 | Current sheet against portrait plus body sheet, MiniMax, three shots with three takes each | Section 7 |
-| 2 | MiniMax with pictures only, with pictures and voice, with a talking clip | Section 1 |
-| 3 | One frame with and without material photos, Ideogram edit | Section 2 |
-| 4 | A recorded line through the LTX music-video workflow | Section 6 |
-| 5 | A bridge between two frames of a take | Section 5 |
-| 6 | One blockout in three steps: grey still as layout, grey video through MiniMax, then LTX Layout to Render | Section 4 |
-| 7 | Test 3 on Nano Banana 3 and Seedream 5.5 (paid) | Section 2 |
+| 1 | Current sheet, portrait alone, portrait plus body sheet. Try three views with three takes per condition on a local model. | Held-out face, eye colour, build, clothes |
+| 2 | Portrait, portrait plus recorded voice, same pair plus a neutral silent turn. Then try the clip with its own sound alone. | Voice, articulation, posture, background leakage. Use Seedance with consent or prototype H3 clip wiring first. |
+| 3 | Base with and without a single material macro in Ideogram edit | Weave scale, seam count, unchanged silhouette, face and light |
+| 4 | Same first frame and line with LTX audio conditioning versus a timing prompt | Onset, last consonant, pauses, extra frames |
+| 5 | Hard cut versus a bridge using two extracted anchors from one take | Check both joins at speed and frame by frame. Requires frame extraction. |
+| 6 | Same camera move with and without a blockout: a grey still as the layout, then a grey clip through MiniMax, then LTX | Edge crossings, foreground occlusion and contact time. LTX needs its layout adapter. |
+| 7 | Repeat test 3 on Seedream and Nano Banana separately if paid trials are wanted | Retained surface and collateral changes per engine |
+| 8 | Match a cut by still versus a short tail video in reference mode | Velocity, direction and double action |
+| 9 | Compare a mood adjective with a cue, delay and physical response | First visible reaction, listening face and final hold |
+| 10 | Compare the existing review with extra samples on known short defects and clean controls | Missed events, false alarms, runtime and sample positions |
 
-Suggested order: tests 1 to 5; then roles, craft rules, the prompt check and LTX for recorded lines; then Seedream and Seedance; then whatever the tests support.
+Start with the no-render checks in the [field guide](production-field-guide.md). Make one small comparison on the current tools before adding asset types, a layout editor or automatic repair.
 
 ## Where the sources disagree
 

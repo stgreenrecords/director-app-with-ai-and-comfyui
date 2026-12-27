@@ -7,8 +7,8 @@ An AI assistant, Claude Code or Codex, works inside Director with you: it challe
 ## What it does
 
 - **Story.** Start from an idea. Bring your own script and shot split, or develop them with the assistant. The idea and the split are challenged against screenwriting practice (`planning-script`), every cut between two shots is checked (`stitching-shots`), and a fresh reader reviews the finished plan for grip and surprise (`story-review`). Craft helpers add decision cards on suspense, light, blocking, performance, voice, design and continuity to story challenges, plan reviews and prompts. Everything stays editable: the whole story and every single shot.
-- **Shots.** Each shot goes through four steps: plan it (a short interview), get its assets ready (characters, places, props, first and last frames, generated or imported into a shared library), generate takes, and pick the final take. Shot Assets and the Library let you pick the image model next to **Generate**: Nano Banana 3 (hosted, uses ComfyUI credits) or Ideogram 4.6 (runs on your own graphics card, free). You can add, remove, and order up to ten reference images per generation.
-- **Workflows per shot.** Every shot can use a different ComfyUI workflow and model: LTX from a first and last frame, LTX from a first frame, MiniMax H3 from reference pictures, from a first and last frame, or from a first frame. Director recommends one from the shot's plan and the pictures it has; you can always choose another. A shot's setup (workflow, prompt, images, length, number of takes) is saved with the shot.
+- **Shots.** Each shot goes through four steps: plan it (a short interview), get its assets ready (characters, places, props, first and last frames, generated or imported into a shared library), generate takes, and pick the final take. Shot Assets and the Library let you pick the image model next to **Generate**: Nano Banana 3 or Seedream 5.5 (hosted, use ComfyUI credits), or Ideogram 4.6 (runs on your own graphics card, free). You can add, remove, and order up to ten reference images per generation.
+- **Workflows per shot.** Every shot can use a different ComfyUI workflow and model: LTX from a first and last frame, LTX from a first frame, MiniMax H3 from reference pictures, from a first and last frame, or from a first frame. Director recommends one from the shot's plan and the pictures it has; you can always choose another. For a paid alternative choose Seedance 2.6 manually with references or two endpoints. A shot's setup (workflow, prompt, images, length, number of takes) is saved with the shot.
 - **Queue.** Queue takes for one shot, or tick several shots and queue them together, each with its own setup. Jobs run through ComfyUI one after another while you keep working.
 - **Take review.** Finished takes are measured (cuts, frozen or soft spans, flicker, faces against character sheets) and can be compared with their prompt beat by beat. These are observations to help you choose, never a verdict.
 - **Match the prompt.** For one shot or for all of them: local models in your ComfyUI describe each take in words, the assistant compares that text with the prompt, and new takes are made, with the prompt corrected when its wording was at fault, until one passes. The take that passed is named. Assistant tokens are spent on text only.
@@ -21,7 +21,7 @@ An AI assistant, Claude Code or Codex, works inside Director with you: it challe
 - Windows 10 or 11 (tested). macOS and Linux scripts are included but were not tested end to end.
 - Python 3.11 or newer.
 - Claude Code or Codex, installed and signed in. Director does not open without one.
-- ComfyUI, running. For local video an NVIDIA graphics card (tested with 16 GB of video memory) and the model files; for paid image models a ComfyUI account with credits.
+- ComfyUI, running. For local video an NVIDIA graphics card (tested with 16 GB of video memory) and the model files; for hosted image and video models a ComfyUI account with credits.
 
 The full list, with every dependency, folder, setting and optional variable, is in [REQUIREMENTS.md](REQUIREMENTS.md).
 
@@ -58,7 +58,7 @@ The first start opens the guided setup instead of the app.
    | ComfyUI | Checks that ComfyUI answers; asks you to start it if not |
    | ComfyUI's folders | Reads them from ComfyUI and writes them into Director's settings |
    | Director bridge | Copies the extension into ComfyUI; asks you to restart ComfyUI once |
-   | ComfyUI account | Asks whether you are signed in (for paid image models) |
+   | ComfyUI account | Asks whether you are signed in (for hosted image and video models) |
    | Workflows | Copies the nine workflows into ComfyUI and checks nodes and models |
    | Face models | Offers a 37 MB download for comparing faces in takes |
    | First project | Asks for a name and a folder |
@@ -104,7 +104,7 @@ After upgrading an existing installation, use **Install or repair the ComfyUI br
 
 ## Workflows
 
-Seven workflows ship with Director. See [the workflow list](workflows/README.md). You can change the installed copies in ComfyUI or select a custom workflow per job on the Setup page.
+Director ships nine setup workflows and three [optional partner workflows](workflows/README.md#optional-partner-workflows). See the [production field guide](docs/production-field-guide.md) for experiments with material photos, recorded voices, camera movement and light. You can change the installed copies in ComfyUI or select a custom workflow per job on the Setup page.
 
 For a **Music video** in the story sequence, Director recommends **LTX 2.5 · music video**. For each shot, choose a first frame and upload the pre-cut audio clip for that shot. You decide the cut before upload. Director uses the full clip, shows its duration and lets you preview it before queueing.
 
@@ -118,9 +118,9 @@ The assistant's working methods are plain Markdown files in `skills/`. Director 
 | `planning-script` | The idea and the shot split are challenged |
 | `stitching-shots` | A split is proposed or challenged, and every time a prompt is written for a shot |
 | `story-review` | The finished plan is reviewed by a fresh reader, in a new session |
-| `video-prompting` | A prompt is written or diagnosed for LTX or MiniMax H3 |
+| `video-prompting` | A prompt is written or diagnosed for LTX, MiniMax H3 or Seedance 2.6 |
 | `still-prompt-composition` | An image prompt is written: what the picture holds and where the camera stands |
-| `image-prompting` | An image prompt is written or diagnosed for Nano Banana or Ideogram 4.6: reference images, edits, and the photographer's brief that makes it read as a photograph |
+| `image-prompting` | An image prompt is written or diagnosed for Nano Banana, Seedream 5.5 or Ideogram 4.6: reference images, edits, and the photographer's brief that makes it read as a photograph |
 
 A project can override a skill by keeping its own copy at `.claude/skills/<name>/` or `.agents/skills/<name>/` inside the project's folder.
 
@@ -157,7 +157,7 @@ Director is a professional film tool. Horror, violence, crime, grief and difficu
 
 - Director runs on your computer and listens only on `127.0.0.1`.
 - The assistant and ComfyUI use their own sign-ins. Director stores a local browser session secret and a separate pairing secret for its ComfyUI extension.
-- What you write (idea, script, prompts) is sent to the assistant you connected when you ask it to work on it, and prompts and images are sent to a model provider when you generate with a paid image model. Local video generation stays on your computer.
+- What you write (idea, script, prompts) is sent to the assistant you connected when you ask it to work on it, and prompts and images are sent to a model provider when you generate with a paid image model. Optional Seedance generation sends the prompt and attached pictures, video and voice to the hosted service. Use media you have permission to share. Local video generation stays on your computer.
 
 ## Tests
 
@@ -174,7 +174,7 @@ Each file in `tests/` runs on its own, without ComfyUI or an assistant. `tests/t
 | `server/` | The local server (Python, FastAPI) |
 | `web/` | The pages (plain JavaScript) |
 | `bridge/` | The ComfyUI extension |
-| `workflows/` | The nine shipped workflows |
+| `workflows/` | Nine setup workflows and three optional partner workflows |
 | `skills/` | The assistant's skills |
 | `tools/` | The take review tool |
 | `defaults/` | The shot-planning question list |

@@ -4,7 +4,7 @@
 "use strict";
 
 const STATUS_TEXT = { ok: "Ready", warning: "Ready, with a note", error: "Needs fixing in ComfyUI", unknown: "Not checked yet" };
-const KIND_NAMES = { image: "image workflow", image_text: "Ideogram, text to image", image_edit: "Ideogram, image edit",
+const KIND_NAMES = { image: "image workflow", image_seedream: "Seedream 5.5, hosted image", image_text: "Ideogram, text to image", image_edit: "Ideogram, image edit",
   first_last: "video, first + last frame", first: "video, first frame only",
   first_audio: "music video, first frame and pre-cut soundtrack",
   pictures: "video, reference pictures", fixed: "video, inputs cannot be changed" };
@@ -18,8 +18,8 @@ function paintHealth() {
   comfy.className = "pill pill-link " + (health.comfy.state === "ready" ? "pill-on" : "pill-off");
   comfy.title = [health.comfy.text, health.comfy.fix, "Click to open Setup."].filter(Boolean).join(" ");
   const flows = $("#flow-pill");
-  const bad = health.workflows.filter(flow => flow.status === "error");
-  const unknown = health.workflows.filter(flow => flow.status === "unknown");
+  const bad = health.workflows.filter(flow => !flow.optional && flow.status === "error");
+  const unknown = health.workflows.filter(flow => !flow.optional && flow.status === "unknown");
   flows.hidden = false;
   flows.textContent = bad.length ? `${bad.length} workflow${bad.length > 1 ? "s" : ""} to fix`
     : unknown.length ? "Workflows not checked" : "Workflows ready";

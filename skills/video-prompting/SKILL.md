@@ -1,6 +1,6 @@
 ---
 name: video-prompting
-description: Write or revise the generation prompt for one shot, for LTX or MiniMax H3, from the shot's plan, its images and its neighbours in the sequence. Use whenever Director asks for a video prompt, when a take failed and the prompt must be diagnosed, and when a prompt is moved from one model to the other.
+description: Write or revise the generation prompt for one shot, for LTX, MiniMax H3 or Seedance 2.6, from the shot's plan, its images and its neighbours in the sequence. Use whenever Director asks for a video prompt, when a take failed and the prompt must be diagnosed, and when a prompt is moved from one model to the other.
 ---
 
 # Video prompting
@@ -11,7 +11,8 @@ Read the model's own page before writing:
 
 - LTX: [references/ltx.md](references/ltx.md), one paragraph of prose.
 - MiniMax H3: [references/minimax.md](references/minimax.md), labelled sections with picture tags.
-- Both: [references/sound-design.md](references/sound-design.md). Both models generate sound with the picture, so every prompt carries the sound.
+- Seedance 2.6 uses [the Seedance guide](references/seedance.md) for ordered references or a first and last frame.
+- For generated sound, use [the sound guide](references/sound-design.md).
 
 A project may keep its own copy of any of these files at the same path inside the project folder; Director then reads the project's copy instead.
 

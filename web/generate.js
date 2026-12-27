@@ -6,13 +6,19 @@ const gen = { bases: [], base: null, info: null, images: [], prompts: {}, manual
   recommended: null, model: null };
 const KIND_TEXT = { first_last: "first + last frame", first: "first frame only", first_audio: "first frame and soundtrack",
   pictures: "reference pictures", fixed: "fixed inputs" };
+function isSeedance(base) {
+  return base === "wf:video_seedance" || base === "wf:video_seedance_first_last";
+}
+function promptKey(base = gen.base, family = gen.info.family) {
+  return base === "wf:video_seedance_first_last" ? "Seedance 2.6 (first and last)" : family;
+}
 const ROLE_TEXT = { first: "First frame", last: "Last frame", ref: "Reference" };
 const ACTIVE = ["awaiting_client", "client_submitting", "queued", "running", "cancelling"];
 
 function savedPrompts() { try { return JSON.parse(localStorage.getItem(projectStorage("takes.prompts")) || "{}"); } catch { return {}; } }
 function rememberPrompt() {
   if (!gen.info) return;
-  gen.prompts[gen.info.family] = $("#gen-prompt").value;
+  gen.prompts[promptKey()] = $("#gen-prompt").value;
   const shot = $("#gen-shot").value || "unsorted";
   const all = savedPrompts();
   all[shot] = { ...(all[shot] || {}), ...gen.prompts };
@@ -48,6 +54,8 @@ async function openGenerate(fromSha, shotId) {
   gen.prompts = {};
   gen.info = null;
   gen.audio = null;
+  gen.clips = {};
+  gen.clipUpload = null;
   $("#gen-audio-file").value = "";
   let templates, fixedSetup;
   try {
@@ -63,8 +71,9 @@ async function openGenerate(fromSha, shotId) {
   gen.model = null;
   const take = fromSha && findTake(fromSha);
   if (take) gen.bases.unshift({ id: fromSha, label: `Same workflow as ${take.name}`, note: "The workflow stored in that take" });
-  const usable = gen.bases.filter(base => !base.problem);
-  if (!usable.length) {
+  const usable = gen.bases.filter(base => !base.problem && !isSeedance(base.id));
+  const manualOnly = !usable.length && gen.bases.some(base => !base.problem && isSeedance(base.id));
+  if (!usable.length && !manualOnly) {
     toast(`${gen.bases[0]?.problem || "No video workflow is set up."} Open Setup to see what to fix.`, "err");
     go("setup");
     return;
@@ -85,7 +94,7 @@ async function openGenerate(fromSha, shotId) {
   $("#gen-count").value = localStorage.getItem("takes.count") || 8;
   $("#gen-duration").value = "";
   if (!take) gen.prompts = { ...(savedPrompts()[$("#gen-shot").value] || {}) };
-  let first = usable[0];
+  let first = usable[0] || gen.bases.find(base => !base.problem);
   $("#gen-instruction").value = "";
   if (!take && shotId) {
     try {
@@ -96,13 +105,19 @@ async function openGenerate(fromSha, shotId) {
       gen.model = setup.model;
       const saved = setup.saved;
       if (saved && gen.bases.some(base => base.id === saved.base)) {
+        if (saved.base === "wf:video_seedance") {
+          for (const kind of ["video", "voice"]) {
+            const token = saved["reference_" + kind];
+            if (token) gen.clips[kind] = {token, shot: shotId, name: token.split("_").slice(1).join("_")};
+          }
+        }
         if (setup.audio) gen.audio = {...setup.audio, shot: shotId};
         // what this shot was last set up with: its own workflow, prompt, images and number of takes
         gen.images = saved.pictures ? saved.pictures.map(token => item({ token, name: named(token) }, "ref"))
           : Object.entries(saved.images || {}).map(([role, token]) => item({ token, name: named(token) }, role));
         const chosen = gen.bases.find(base => base.id === saved.base);
         if (!chosen.problem) { first = chosen; gen.manual = true; gen.bindings = saved.bindings || {}; }
-        if (saved.prompt) gen.prompts[chosen.family] = saved.prompt;
+        if (saved.prompt) gen.prompts[promptKey(saved.base, chosen.family)] = saved.prompt;
         if (saved.count) $("#gen-count").value = saved.count;
         if (saved.duration && !installed && !setup.audio) gen.savedDuration = saved.duration;
       } else {
@@ -122,11 +137,12 @@ async function openGenerate(fromSha, shotId) {
     } catch { /* no plan yet: start empty */ }
   }
   $("#gen").showModal();
+  if (isSeedance(first.id)) gen.manual = true;
   await selectBase(first.id, true, gen.bindings);
 }
 
 async function selectBase(id, first, bindings = {}) {
-  if (gen.info && !first) gen.prompts[gen.info.family] = $("#gen-prompt").value;
+  if (gen.info && !first) gen.prompts[promptKey()] = $("#gen-prompt").value;
   const request = (gen.request || 0) + 1;
   gen.request = request;
   let info;
@@ -140,6 +156,7 @@ async function selectBase(id, first, bindings = {}) {
     return;
   }
   if (request !== gen.request || !$("#gen").open) return;
+  if (!first && isSeedance(gen.base) && !isSeedance(id)) $("#gen-count").value = localStorage.getItem("takes.count") || 8;
   gen.base = id;
   gen.info = info;
   gen.bindings = bindings;
@@ -148,7 +165,7 @@ async function selectBase(id, first, bindings = {}) {
     gen.images = info.slots.map(slot => ({
       token: `input:${slot.file}`, name: slot.file, url: slot.url, missing: !slot.exists,
       role: slot.slot === "first" ? "first" : slot.slot === "last" ? "last" : "ref" }));
-    gen.prompts[info.family] = info.prompt || "";
+    gen.prompts[promptKey()] = info.prompt || "";
     if (info.audio && $("#gen-shot").value) gen.audio = {...info.audio, shot: $("#gen-shot").value};
   }
   if (info.duration_locked) {
@@ -162,7 +179,7 @@ async function selectBase(id, first, bindings = {}) {
   // the shot's own length survives a change of workflow; only a workflow with a fixed length overrides it
   $("#gen-duration").value = (!info.duration_locked && gen.savedDuration) || info.duration || "";
   $("#gen-duration").disabled = info.duration === null || Boolean(info.duration_locked) || info.kind === "first_audio";
-  $("#gen-prompt").value = gen.prompts[info.family] ?? (info.duration_locked ? info.prompt || "" : "");
+  $("#gen-prompt").value = gen.prompts[promptKey()] ?? (info.duration_locked ? info.prompt || "" : "");
   bindGenerationFields();
   renderGenerate();
 }
@@ -172,6 +189,8 @@ function bindGenerationFields() {
   for (const id of ["gen-prompt", "gen-instruction", "gen-duration", "gen-count"]) {
     drafts.bind($("#" + id), "generate", shot, gen.base, id);
   }
+  $("#gen-count").disabled = isSeedance(gen.base);
+  if (isSeedance(gen.base)) $("#gen-count").value = 1;
 }
 
 /* Which workflow suits the images as they are now. The model stays the one in use (or the one the plan names);
@@ -183,7 +202,7 @@ function suggestion() {
   const family = gen.model === "MiniMax" ? "MiniMax H3" : gen.model === "LTX" ? "LTX"
     : gen.info?.family && gen.info.family !== "unknown" ? gen.info.family : "LTX";
   const pick = kind => {
-    const usable = gen.bases.filter(base => base.kind === kind && !base.problem && String(base.id).startsWith("wf:"));
+    const usable = gen.bases.filter(base => base.kind === kind && !base.problem && !isSeedance(base.id) && String(base.id).startsWith("wf:"));
     return usable.find(base => base.family === family) || usable[0] || null;
   };
   if (gen.info?.kind === "first_audio" || gen.recommended?.role === "video_ltx_audio") {
@@ -192,10 +211,10 @@ function suggestion() {
   }
   let kind = null, why = "";
   if (!gen.images.length) return { kind: null, base: null, text: "Add the images for this shot. Director recommends a workflow from the frames and reference pictures it has." };
-  if (refs > 0 || gen.images.length > 2) { kind = "pictures"; why = `${gen.images.length} image(s), ${refs} of them reference(s): only MiniMax takes reference pictures. LTX and the frame workflows use a first and a last frame.`; }
+  if (refs > 0 || gen.images.length > 2) { kind = "pictures"; why = `${gen.images.length} image(s), ${refs} of them reference(s): MiniMax uses reference pictures locally. Seedance 2.6 is a paid option.`; }
   else if (roles.includes("first") && roles.includes("last")) { kind = "first_last"; why = "A first and a last frame and no other references: a first + last frame workflow fits."; }
   else if (roles.includes("first")) { kind = "first"; why = "Only a first frame: a first frame workflow fits."; }
-  else return { kind: null, base: null, text: "Mark one image as First frame, or mark images as Reference for MiniMax." };
+  else return { kind: null, base: null, text: "Mark one image as First frame, or mark images as Reference for MiniMax or Seedance." };
   const base = pick(kind);
   return { kind, base, text: base ? `Recommended: ${base.label}. ${why}` : `${why} No working workflow of that kind is set up (see Setup).` };
 }
@@ -203,7 +222,7 @@ function suggestion() {
 function usage(index) {
   const image = gen.images[index];
   const kind = gen.info.kind;
-  if (kind === "pictures") return { text: `Picture ${index + 1}`, used: true };
+  if (kind === "pictures") return { text: gen.info.family === "Seedance 2.6" ? `@image${index + 1}` : `Picture ${index + 1}`, used: true };
   const firstOf = role => gen.images.findIndex(item => item.role === role) === index;
   if (image.role === "first" && firstOf("first")) return { text: "First frame", used: true };
   if (image.role === "last" && kind === "first_last" && firstOf("last")) return { text: "Last frame", used: true };
@@ -213,6 +232,7 @@ function usage(index) {
 function renderGenerate() {
   paintBindings();
   paintSoundtrack();
+  paintReferences();
   const info = gen.info;
   const base = gen.bases.find(item => item.id === gen.base);
   $("#gen-from").textContent = [base?.note, `Workflow type: ${info.family || "unknown model"} · ${KIND_TEXT[info.kind]}`].filter(Boolean).join(" · ");
@@ -263,6 +283,10 @@ function renderGenerate() {
   $("#gen-prompt-for").textContent = `for ${info.family || "this model"}`;
   $("#gen-prompt-hint").textContent = info.kind === "first_audio"
     ? "Describe the visible performance, camera and pacing through the supplied music. The clip supplies the soundtrack."
+    : info.family === "Seedance 2.6"
+    ? info.kind === "pictures"
+      ? "Use the displayed tags for your pictures, video or voice. Say what each supplies. Describe the action in beats, the camera and sound. Put dialogue in double quotes."
+      : "Describe how the action connects both frames, where the camera stops and what stays still. Include sound and put dialogue in double quotes."
     : info.family === "MiniMax H3"
     ? "MiniMax: name each image as <Picture N> in the order shown above and say what it supplies (identity, environment, start composition)."
     : info.family === "LTX" ? "LTX: one present-tense paragraph. Describe each character's look, the action in order, the camera, then the ending composition." : "";
@@ -270,6 +294,65 @@ function renderGenerate() {
   $("#gen-suggestion").hidden = true;
   if (typeof paintAssist === "function") paintAssist();
   validateGenerate();
+}
+
+function referenceClip(kind) {
+  const clip = gen.clips?.[kind];
+  return gen.base === "wf:video_seedance" && clip?.shot === $("#gen-shot").value ? clip : null;
+}
+
+function paintReferences() {
+  const active = gen.base === "wf:video_seedance";
+  $("#gen-references").hidden = !active;
+  const holder = $("#ref-previews");
+  for (const media of holder.querySelectorAll("video, audio")) media.pause();
+  holder.replaceChildren();
+  if (!active) return;
+  const shot = $("#gen-shot").value;
+  for (const kind of ["video", "voice"]) {
+    $("#ref-" + kind).disabled = !shot || shot === "__new" || Boolean(gen.clipUpload);
+    const clip = referenceClip(kind);
+    if (!clip) continue;
+    const video = kind === "video";
+    const tag = video ? "@video1" : "@audio1";
+    const preview = el(video ? "video" : "audio");
+    preview.controls = true;
+    preview.preload = "metadata";
+    if (video) preview.width = 240;
+    const endpoint = video ? "reference-video" : "audio";
+    preview.src = projectPath(`/api/${endpoint}/file?` + new URLSearchParams({shot_id: shot, token: clip.token}));
+    const remove = el("button", "btn btn-sm", `Remove ${tag}`);
+    remove.type = "button";
+    remove.onclick = () => { delete gen.clips[kind]; paintReferences(); validateGenerate(); };
+    holder.append(el("p", "hint", `${tag} · ${clip.name}`), preview, remove);
+  }
+  if (gen.clipUpload) holder.append(el("p", "hint", "Uploading the reference…"));
+}
+
+async function uploadReference(kind, file) {
+  const shot = $("#gen-shot").value;
+  if (!shot || gen.clipUpload || gen.base !== "wf:video_seedance") return;
+  const upload = {};
+  gen.clipUpload = upload;
+  paintReferences();
+  validateGenerate();
+  try {
+    const endpoint = kind === "video" ? "reference-video" : "audio";
+    const query = new URLSearchParams({shot_id: shot, filename: file.name});
+    const response = await fetch(projectPath(`/api/${endpoint}/upload?${query}`), {
+      method: "POST", headers: {"X-Director-Request": "1"}, body: file
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || response.statusText);
+    if (data.duration < 2) throw new Error("Choose a clip at least two seconds long.");
+    if (gen.clipUpload === upload && $("#gen").open && $("#gen-shot").value === shot) {
+      gen.clips[kind] = {...data, shot};
+    }
+  } catch (error) { toast(error.message, "err"); }
+  finally {
+    if (gen.clipUpload === upload) gen.clipUpload = null;
+    if (gen.info && $("#gen").open) { paintReferences(); validateGenerate(); }
+  }
 }
 
 function paintSoundtrack() {
@@ -369,7 +452,19 @@ function validateGenerate() {
     if (nodes.length > 1 && !info.bindings[role]) problems.push(`Choose the workflow node for ${role}.`);
   }
   const has = role => gen.images.some((image, index) => image.role === role && usage(index).used && !image.missing);
-  if (info.paid?.length) problems.push(`This workflow uses a hosted, paid node (${info.paid.join(", ")}); batch generation is for local models only.`);
+  if (isSeedance(gen.base)) {
+    const seconds = Number($("#gen-duration").value);
+    if (!Number.isInteger(seconds) || seconds < 4 || seconds > 30) problems.push("Seedance 2.6 needs 4 to 30 whole seconds.");
+    const limits = {image: info.kind === "pictures" ? gen.images.length : 0,
+      video: referenceClip("video") ? 1 : 0, audio: referenceClip("voice") ? 1 : 0};
+    for (const [tag, kind, number] of $("#gen-prompt").value.matchAll(/@(image|video|audio)(\d+)\b/gi)) {
+      if (!/^[1-9]/.test(number) || Number(number) > limits[kind.toLowerCase()]) {
+        problems.push(`No input matches ${tag}. Check your references and prompt.`);
+        break;
+      }
+    }
+    if (Number($("#gen-count").value) !== 1) problems.push("Queue one paid Seedance take at a time.");
+  } else if (info.paid?.length) problems.push(`This workflow uses a hosted, paid node (${info.paid.join(", ")}); batch generation is for local models only.`);
   if (!gen.source && !$("#gen-shot").value) problems.push("Choose the shot these takes are for.");
   if (!$("#gen-prompt").value.trim()) problems.push("Write the prompt.");
   if (info.kind === "first_last" && !(has("first") && has("last"))) problems.push("This workflow needs a first and a last frame image.");
@@ -378,7 +473,10 @@ function validateGenerate() {
     const shot = $("#gen-shot").value;
     if (!shot || gen.audio?.shot !== shot) problems.push("Choose this shot's pre-cut soundtrack.");
   }
-  if (info.kind === "pictures" && !gen.images.length) problems.push("Add at least one reference picture.");
+  if (gen.clipUpload) problems.push("Wait for the reference upload to finish.");
+  if (info.kind === "pictures" && !gen.images.length && !referenceClip("video")) {
+    problems.push(isSeedance(gen.base) ? "Add a reference picture or an MP4." : "Add at least one reference picture.");
+  }
   if (info.kind !== "fixed" && gen.images.some((image, index) => image.missing && usage(index).used)) problems.push("Replace the image that is no longer on disk.");
   const box = $("#gen-blocked");
   box.hidden = !problems.length;
@@ -387,7 +485,7 @@ function validateGenerate() {
   $("#gen-go").disabled = problems.length > 0 || gen.busy || Boolean(gen.audioUpload) || count < 1;
   $("#gen-save").hidden = Boolean(gen.source) || !$("#gen-shot").value || $("#gen-shot").value === "__new";
   $("#gen-save").disabled = gen.busy || !$("#gen-prompt").value.trim()
-    || (info.kind === "first_audio" && (problems.length > 0 || Boolean(gen.audioUpload)));
+    || ((info.kind === "first_audio" || isSeedance(gen.base)) && (problems.length > 0 || Boolean(gen.audioUpload)));
   $("#gen-go").textContent = gen.busy ? "Queuing…" : `Queue ${count} take${count === 1 ? "" : "s"}`;
   return !problems.length;
 }
@@ -397,6 +495,8 @@ function generateBody() {
   const body = { base: gen.base, shot_id: $("#gen-shot").value || null, count: Number($("#gen-count").value),
     prompt: $("#gen-prompt").value, duration: $("#gen-duration").disabled ? null : $("#gen-duration").value || null,
     provider: $("#assistant").value, bindings: gen.bindings };
+  if (referenceClip("video")) body.reference_video = referenceClip("video").token;
+  if (referenceClip("voice")) body.reference_voice = referenceClip("voice").token;
   if (info.kind === "first_audio") body.audio = gen.audio?.token;
   if (info.kind === "pictures") body.pictures = gen.images.map(image => image.token);
   else if (info.kind !== "fixed") {
@@ -411,7 +511,10 @@ async function saveSetup() {
   if (gen.busy || !gen.info) return;
   rememberPrompt();
   const body = generateBody();
-  try { await api(`/api/sequence/${body.shot_id}/setup`, body); toast("Setup saved for this shot. Queue it with others from the Sequence page.", "ok"); }
+  try {
+    await api(`/api/sequence/${body.shot_id}/setup`, body);
+    toast(isSeedance(body.base) ? "Setup saved. Queue each paid take here." : "Setup saved for this shot. Queue it with others from the Sequence page.", "ok");
+  }
   catch (error) { toast(error.message, "err"); }
 }
 
@@ -419,7 +522,12 @@ async function queueGenerate() {
   if (!validateGenerate() || gen.busy) return;
   rememberPrompt();
   const body = generateBody();
-  localStorage.setItem("takes.count", body.count);
+  if (isSeedance(body.base)) {
+    if (!await ask({ title: "Use ComfyUI credits for Seedance 2.6?",
+      text: `One ${body.duration}-second video will use ComfyUI credits. The hosted provider receives the prompt, selected pictures and any attached video and voice clips. The charge depends on your workflow settings.`,
+      okLabel: "Queue one paid take" })) return;
+    body.confirm_spend = true;
+  } else localStorage.setItem("takes.count", body.count);
   gen.busy = true;
   validateGenerate();
   try {
@@ -507,7 +615,18 @@ function renderQueue() {
 // ---------------------------------------------------------------- wiring
 $("#btn-new").onclick = () => openGenerate();
 $("#gen-close").onclick = () => { rememberPrompt(); $("#gen").close(); };
-$("#gen").addEventListener("close", () => $("#gen-audio-preview").pause());
+$("#gen").addEventListener("close", () => {
+  $("#gen-audio-preview").pause();
+  for (const media of $("#ref-previews").querySelectorAll("video, audio")) media.pause();
+  $("#ref-previews").replaceChildren();
+});
+for (const kind of ["video", "voice"]) {
+  $("#ref-" + kind).onchange = event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (file) uploadReference(kind, file);
+  };
+}
 $("#gen-audio-file").onchange = event => {
   const file = event.target.files[0];
   event.target.value = "";
@@ -516,7 +635,7 @@ $("#gen-audio-file").onchange = event => {
 $("#gen-base").onchange = event => { gen.manual = true; selectBase(event.target.value); };
 $("#gen-go").onclick = queueGenerate;
 // a length the director types is theirs: it stays when the workflow changes
-$("#gen-duration").addEventListener("input", () => { const seconds = parseFloat($("#gen-duration").value); if (seconds > 0) gen.savedDuration = seconds; });
+$("#gen-duration").addEventListener("input", () => { const seconds = parseFloat($("#gen-duration").value); if (seconds > 0) gen.savedDuration = seconds; if (gen.info) validateGenerate(); });
 $("#gen-example").onclick = () => { $("#gen-prompt").value = gen.info.prompt || ""; drafts.save($("#gen-prompt")); validateGenerate(); };
 ["gen-prompt", "gen-count"].forEach(id => { $("#" + id).oninput = validateGenerate; });
 $("#gen-shot").onchange = async () => {
@@ -530,12 +649,13 @@ $("#gen-shot").onchange = async () => {
   if (!gen.info) return;
   if (!gen.source) {
     gen.prompts = savedPrompts()[$("#gen-shot").value] || {};
-    $("#gen-prompt").value = gen.prompts[gen.info.family] || "";
+    $("#gen-prompt").value = gen.prompts[promptKey()] || "";
   }
   $("#gen-instruction").value = "";
   $("#gen-count").value = localStorage.getItem("takes.count") || 8;
   $("#gen-duration").value = gen.info.duration ?? "";
   bindGenerationFields();
+  paintReferences();
   if (gen.info.kind === "first_audio") paintSoundtrack();
   validateGenerate();
 };

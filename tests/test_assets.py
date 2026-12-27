@@ -144,9 +144,11 @@ class AssetTests(unittest.TestCase):
         ok = {"problems": [], "paid": [], "file": "x.json"}
         broken = {**ok, "problems": [{"level": "error", "text": "No model.", "fix": "Download it."}]}
         self.studio.pipeline.check.side_effect = lambda role: {
-            "image": {**ok, "paid": ["GeminiNanoBanana3"]}, "image_ideogram": ok, "image_ideogram_edit": broken}[role]
+            "image": {**ok, "paid": ["GeminiNanoBanana3"]}, "image_ideogram": ok, "image_ideogram_edit": broken,
+            "image_seedream": {**ok, "paid": ["ByteDanceSeedreamNodeV3"]}}[role]
         self.assertEqual(self.studio.engines(), [
             {"id": "nano_banana", "label": "Nano Banana 3", "paid": True, "text_problem": None, "edit_problem": None},
+            {"id": "seedream", "label": "Seedream 5.5", "paid": True, "text_problem": None, "edit_problem": None},
             {"id": "ideogram", "label": "Ideogram 4.6", "paid": False, "text_problem": None,
              "edit_problem": "No model. Download it."}])
 

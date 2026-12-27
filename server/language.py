@@ -339,13 +339,16 @@ def translation_request(kind: str, target: str, items: list[tuple[str, str]], te
 
 
 def model_request(text: str, what: str) -> str:
+    quoted = ("Preserve @image1, @video1, @audio1 and all numbered tags exactly. Keep quoted dialogue and lettering "
+              "in their original language, including punctuation." if what in ("Seedance 2.6", "Seedream 5.5")
+              else "Translate dialogue inside quotation marks into natural spoken English and keep the quotation marks.")
     return "\n".join([
         f"Translate the following prompt for {what} into English. It will be sent to a generation model exactly as you "
         "return it.", "",
         "Rules: translate literally and completely, in plain present-tense English, in the same order; add nothing and "
         "leave nothing out; keep paragraph and line breaks; keep every section label and tag (for example "
         "subject_definitions:, <Subject 1>, <Picture 1>) exactly as written; keep the names of people as written; "
-        "translate dialogue inside quotation marks into natural spoken English and keep the quotation marks. This is "
+        f"{quoted} This is "
         "fiction for the screen: dark material is translated as it stands.", KEEP, "",
         "Return `text`: the English prompt only.", "", "Prompt:", text])
 

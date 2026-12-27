@@ -32,9 +32,15 @@ IDEOGRAM_REFERENCE_PIXELS = 1024 * 1024        # the most every further referenc
 IDEOGRAM_ASPECTS = {"1:1": "1:1 (Square)", "2:3": "2:3 (Portrait Photo)", "3:2": "3:2 (Photo)",
                     "3:4": "3:4 (Portrait Standard)", "4:3": "4:3 (Standard)", "9:16": "9:16 (Portrait Widescreen)",
                     "16:9": "16:9 (Widescreen)", "21:9": "21:9 (Ultrawide)"}
+SEEDREAM = "ByteDanceSeedreamNodeV3"
+SEEDREAM_MODEL = "seedream 5.5"
+SEEDREAM_SIZES = {"1:1": "(2K) 2048x2048 (1:1)", "16:9": "(2K) 2736x1536 (16:9)"}
 MUSIC_WORKFLOW = "Director - LTX - Music Video.json"
 DEFAULT_WORKFLOWS = {"image": IMAGE_WORKFLOW, "image_ideogram": IDEOGRAM_WORKFLOW,
-                     "image_ideogram_edit": IDEOGRAM_EDIT_WORKFLOW, "video_ltx_audio": MUSIC_WORKFLOW}
+                     "image_ideogram_edit": IDEOGRAM_EDIT_WORKFLOW, "video_ltx_audio": MUSIC_WORKFLOW,
+                     "image_seedream": "Director - Images - Seedream 5.5.json",
+                     "video_seedance": "Director - Seedance 2.6 - Reference Pictures.json",
+                     "video_seedance_first_last": "Director - Seedance 2.6 - First and Last Frame.json"}
 BUNDLED_DIR = Path(__file__).resolve().parents[1] / "workflows"
 
 ROLES = {
@@ -43,6 +49,8 @@ ROLES = {
                        "computer", "kind": "image_text", "family": None},
     "image_ideogram_edit": {"label": "Ideogram 4.6 · image edit", "what": "images made from your reference images, on "
                             "your computer", "kind": "image_edit", "family": None},
+    "image_seedream": {"label": "Seedream 5.5 · optional", "what": "hosted images from text or reference pictures",
+                       "kind": "image_seedream", "family": None, "optional": True},
     "video_ltx": {"label": "LTX · first + last frame", "what": "takes that run from a first frame to a last frame",
                   "kind": "first_last", "family": "LTX"},
     "video_ltx_first": {"label": "LTX · first frame", "what": "takes that start from one image and go where the prompt says",
@@ -55,12 +63,18 @@ ROLES = {
                                  "last frame", "kind": "first_last", "family": "MiniMax H3"},
     "video_minimax_first": {"label": "MiniMax · first frame", "what": "takes that start from one image",
                             "kind": "first", "family": "MiniMax H3"},
+    "video_seedance": {"label": "Seedance 2.6 · references · paid", "what": "hosted video from pictures or a clip, with optional voice",
+                       "kind": "pictures", "family": compose.SEEDANCE, "optional": True},
+    "video_seedance_first_last": {"label": "Seedance 2.6 · first + last frame · paid",
+                                  "what": "hosted video between two frames", "kind": "first_last",
+                                  "family": compose.SEEDANCE, "optional": True},
 }
-IMAGE_KINDS = ("image", "image_text", "image_edit")
+IMAGE_KINDS = ("image", "image_text", "image_edit", "image_seedream")
 VIDEO_ROLES = [role for role in ROLES if ROLES[role]["kind"] not in IMAGE_KINDS]
 # The image models the person can pick for one generation: the job used without and with reference images.
 IMAGE_ENGINES = {
     "nano_banana": {"label": "Nano Banana 3", "text": "image", "edit": "image"},
+    "seedream": {"label": "Seedream 5.5", "text": "image_seedream", "edit": "image_seedream"},
     "ideogram": {"label": "Ideogram 4.6", "text": "image_ideogram", "edit": "image_ideogram_edit"},
 }
 
@@ -99,9 +113,9 @@ def recommend(first: bool, last: bool, references: int, model: str | None, healt
     else:
         return {"role": None, "why": "No frames and no reference pictures are ready yet; finish the shot's assets first.",
                 "fallback": False}
-    wanted = [role for role in VIDEO_ROLES if ROLES[role]["kind"] == kind]
+    wanted = [role for role in VIDEO_ROLES if ROLES[role]["kind"] == kind and not ROLES[role].get("optional")]
     if kind == "pictures":
-        order = wanted                                     # only MiniMax takes reference pictures
+        order = wanted                                     # only recommend local video workflows
     else:
         order = sorted(wanted, key=lambda role: ROLES[role]["family"] != (family or "LTX"))
     if family and kind == "pictures" and family != "MiniMax H3":
@@ -210,18 +224,19 @@ def parse_api(api: dict, input_dir=None) -> dict:
             for source in loaders(inputs.get("image")):
                 roles.setdefault(source, []).append({"role": "frame guide", "node": nid, "node_type": kind,
                                                      "frame_idx": 0, "strength": value(inputs.get("strength"))})
-        references = [key for key in sorted(inputs, key=natural) if key.startswith("ref_images") and is_link(inputs[key])]
+        references = [key for key in sorted(inputs, key=natural) if key.startswith(("ref_images", compose.SEEDANCE_PREFIX)) and is_link(inputs[key])]
         for position, key in enumerate(references, 1):
             for source in loaders(inputs[key]):
                 roles.setdefault(source, []).append({"role": f"semantic reference Picture {position}", "node": nid,
                                                      "node_type": kind})
         for key, raw in inputs.items():
             resolved = value(raw)
-            if key in ("noise_seed", "seed") and isinstance(resolved, int):
+            if key in ("noise_seed", "seed", "model.seed") and isinstance(resolved, int):
                 seeds.append(resolved)
             if key.endswith("_name") and isinstance(resolved, str) and MODEL_FILE.search(resolved):
                 models.append({"node_type": kind, "input": key, "file": resolved})
-            if key in ("text", "prompt") and isinstance(resolved, str) and resolved.strip():
+            if key in ("text", "prompt", "model.prompt") and isinstance(resolved, str) and (
+                    resolved.strip() or kind in (*compose.SEEDANCE_ROLES.values(), SEEDREAM)):
                 source = str(raw[0]) if is_link(raw) else nid
                 add_text(source, resolved, text_roles.get(nid) or ("positive" if "TextEncode" not in kind else None))
         if kind.startswith("Primitive") and not is_link(inputs.get("value")):
@@ -249,6 +264,9 @@ def parse_api(api: dict, input_dir=None) -> dict:
                       "path": str(path) if path else None, "exists": bool(path and path.is_file())})
     names = " ".join(model["file"].lower() for model in models)
     family = "MiniMax H3" if "minimax" in names else "LTX" if "ltx" in names else "unknown"
+    if any(n["class_type"] in compose.SEEDANCE_ROLES.values() and n["inputs"].get("model") == compose.SEEDANCE
+           for n in api.values()):
+        family = compose.SEEDANCE
     return {"found": True, "model_family": family, "seeds": sorted(set(seeds)), "models": models, "prompts": texts,
             "transformer": next((m["file"] for m in models if m["input"] in ("unet_name", "ckpt_name")), None),
             "parameters": parameters, "inputs": files, "save_prefix": prefixes[0] if prefixes else None}
@@ -273,6 +291,8 @@ def image_generator(api: dict, object_info: dict, output: str | None = None) -> 
 
 def image_kind(api: dict, generator: str, output: str | None = None) -> str:
     """image (a hosted node that takes everything itself), image_text or image_edit (Ideogram 4.6)."""
+    if api[generator]["class_type"] == SEEDREAM:
+        return "image_seedream"
     if api[generator]["class_type"] != IDEOGRAM_PROMPT:
         return "image"
     graph = compose.upstream(api, output) if output else api
@@ -379,6 +399,19 @@ def set_image_request(api: dict, generator: str, text: str, images: list[str], s
         new[node_id]["inputs"][key] = seed
     new[output]["inputs"]["filename_prefix"] = prefix
     kind = image_kind(new, generator)
+    if kind == "image_seedream":
+        if not 0 <= seed <= compose.PARTNER_MAX_SEED:
+            raise compose.ComposeError("The Seedream seed must fit in a non-negative 31-bit integer.")
+        if aspect in SEEDREAM_SIZES:
+            inputs["model.size_preset"] = SEEDREAM_SIZES[aspect]
+        for key in list(inputs):
+            if key.startswith("model.images."):
+                del inputs[key]
+        for index, name in enumerate(images, 1):
+            loader = f"director_image_{index}"
+            new[loader] = {"class_type": "LoadImage", "inputs": {"image": name}}
+            inputs[f"model.images.image_{index}"] = [loader, 0]
+        return compose.upstream(new, output)
     if kind == "image_edit":
         _set_ideogram_edit(new, generator, images, sizes or [], aspect)
         return compose.upstream(new, output)
@@ -586,6 +619,24 @@ class Pipeline:
         if not describe["prompt_node"] and not describe["binding_options"].get("prompt"):
             problems.append(("error", "Director cannot find a text prompt that reaches the model.",
                              "Connect a text prompt to the positive conditioning or to the generator's prompt input."))
+        if spec.get("optional"):
+            expected = compose.SEEDANCE_ROLES.get(role, SEEDREAM)
+            model = SEEDREAM_MODEL if expected == SEEDREAM else compose.SEEDANCE
+            metadata = (info.get(expected) or {}).get("input", {}).get("required", {}).get("model")
+            variants = (metadata[1].get("options") or [] if isinstance(metadata, (tuple, list))
+                        and len(metadata) > 1 and isinstance(metadata[1], dict) else [])
+            nodes = [node for node in api.values() if node["class_type"] == expected]
+            if nodes and expected in compose.SEEDANCE_ROLES.values():
+                fields = nodes[0]["inputs"]
+                if (any(k.startswith(("model.reference_videos.", "model.reference_audios.", "model.reference_assets."))
+                        and value for k, value in fields.items()) or fields.get("first_frame_asset_id")
+                        or fields.get("last_frame_asset_id") or fields.get("model.task_type", "reference") != "reference"):
+                    problems.append(("error", "This workflow has preset media or a different task type.",
+                                     "Choose the bundled workflow and add reference clips in Director."))
+            if (not any(option.get("key") == model for option in variants if isinstance(option, dict))
+                    or len(nodes) != 1 or nodes[0]["inputs"].get("model") != model):
+                problems.append(("error", f"This optional workflow requires {model} in {expected}.",
+                                 "Use the bundled workflow with a compatible ComfyUI version."))
         if not compose.seed_slots(api):
             problems.append(("warning", "No seed input was found, so every take would use the workflow's own randomness.",
                              "Connect a seed (noise) node if you want Director to vary takes."))
@@ -601,7 +652,8 @@ class Pipeline:
                 problems.append(("error", "The save node is not fed by an image generator with a prompt input.",
                                  "Connect the image generator's output to the Save Image node."))
             elif spec["kind"] != image_kind(api, generator, output):
-                wanted = {"image": "an image model that takes the prompt and the reference images in one node",
+                wanted = {"image_seedream": "the Seedream 5.5 image node",
+                          "image": "an image model that takes the prompt and the reference images in one node",
                           "image_text": "Ideogram 4.6's magic prompt and no reference images",
                           "image_edit": "Ideogram 4.6's magic prompt and the Set Reference Multi Latent node"}
                 problems.append(("error", f"This workflow does not have what {spec['label']} needs: {wanted[spec['kind']]}.",
@@ -669,7 +721,7 @@ class Pipeline:
         status = "error" if "error" in levels else "unknown" if "unknown" in levels else "warning" if levels else "ok"
         return {"role": role, "label": ROLES[role]["label"], "what": ROLES[role]["what"], "file": name,
                 "kind": ROLES[role]["kind"], "family": ROLES[role]["family"],
-                "chosen_by": chosen_by, "status": status,
+                "chosen_by": chosen_by, "status": status, "optional": bool(ROLES[role].get("optional")),
                 "problems": [{"level": level, "text": text, "fix": fix} for level, text, fix in problems]}
 
     def health(self) -> list[dict]:

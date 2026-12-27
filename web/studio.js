@@ -6,7 +6,7 @@
 const setup = { health: null, data: null, print: "", busy: false };
 function healthProblems(health) {
   if (!health) return 0;
-  return (health.comfy.state !== "ready" ? 1 : 0) + health.workflows.filter(flow => flow.status === "error").length;
+  return (health.comfy.state !== "ready" ? 1 : 0) + health.workflows.filter(flow => !flow.optional && flow.status === "error").length;
 }
 const studio = { board: null, assets: null, assetsPrint: "", timer: null, openPrompt: new Set(), busyNeed: "",
   referenceDrafts: new Map() };
@@ -465,6 +465,7 @@ function imageEngine(engines = [], references, changed) {
     const wrong = problem();
     note.className = `image-engine-note ${wrong ? "blocked" : "hint"}`;
     note.textContent = wrong ? `${engine.label} is not ready. ${wrong}`
+      : engine.id === "seedream" ? "Uses ComfyUI credits. For an edit, put the base picture first. Name the change and what to preserve. Give each other image one role."
       : engine.paid ? "Uses your ComfyUI credits."
       : engine.id !== "ideogram" ? "Runs on your computer and uses no credits."
       : references().length ? "Runs on your computer and uses no credits. Image 1 is the picture being changed; the others are references."
@@ -476,6 +477,12 @@ function imageEngine(engines = [], references, changed) {
     document.querySelectorAll(".image-engine").forEach(other => other.sync());
   };
   return { select, note, problem, value: () => current()?.id, sync: select.sync };
+}
+
+async function confirmSeedream(count) {
+  return ask({ title: "Use ComfyUI credits for Seedream 5.5?",
+    text: `You are requesting ${count} image(s). The hosted provider receives your prompt and any selected pictures. Each result uses ComfyUI credits.`,
+    okLabel: "Queue paid images" });
 }
 
 function assetCard(data, need) {
@@ -550,10 +557,15 @@ function assetCard(data, need) {
   });
   engine.sync();
   generate.onclick = async () => {
+    const request = { need: need.id, count: Number(count.value), prompt: editor.value, refs: refs.value(), engine: engine.value(), provider: $("#assistant").value };
+    if (request.engine === "seedream") {
+      if (!await confirmSeedream(request.count)) return;
+      request.confirm_spend = true;
+    }
     studio.busyNeed = need.id;
     generate.disabled = true;
     try {
-      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, { need: need.id, count: Number(count.value), prompt: editor.value, refs: refs.value(), engine: engine.value(), provider: $("#assistant").value });
+      const fresh = await api(`/api/sequence/${shotKey}/assets/generate`, request);
       toast(`${fresh.queued} image(s) queued`, "ok");
       studio.assetsPrint = "";
       pollQueue();
@@ -712,11 +724,16 @@ function variantForm(data, holder, preset) {
   generate.onclick = async () => {
     const f = check();
     if (!f) return;
+    const request = { ...f, count: Number(count.value), prompt: promptBox.hidden ? null : promptBox.value, provider: $("#assistant").value };
+    if (request.engine === "seedream") {
+      if (!await confirmSeedream(request.count)) return;
+      request.confirm_spend = true;
+    }
     form.dataset.generating = "1";
     generate.disabled = true;
     try {
       const clear = drafts.checkpoint([asset, variant, description, promptBox, kind]);
-      const result = await api("/api/assets/library/generate", { ...f, count: Number(count.value), prompt: promptBox.hidden ? null : promptBox.value, provider: $("#assistant").value });
+      const result = await api("/api/assets/library/generate", request);
       clear();
       toast(`${result.queued} image(s) queued. They appear on the asset when they finish.`, "ok");
       studio.libraryForm = null;
@@ -816,6 +833,7 @@ async function queueShots() {
   let data;
   try { data = await api("/api/sequence/setups"); } catch (error) { toast(error.message, "err"); return; }
   const STATE = { ready: "ready", "no setup": "no saved setup: open its Takes step and save one", "from a take": "set up from an earlier take: open its Takes step and save a workflow setup",
+    manual: "Open the shot to confirm a paid Seedance take.",
     "workflow not ready": "its workflow is not ready (see Setup)" };
   const dialog = el("dialog", "dlg ask queue-shots");
   const head = el("div", "dlg-head");

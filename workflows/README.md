@@ -28,13 +28,30 @@ The music-video workflow also runs directly from the bundled copy. Cut and uploa
 
 The image workflow also runs from the bundled copy. Director always asks Nano Banana 3 for 4K output, whatever size a saved copy of the workflow holds, so one image serves both a 720p and a 4K video; the video workflows scale the frame down themselves. A 4K image uses more credits than a 2K one. On upgrade, Director switches projects using its previous bundled image workflow to Nano Banana 3. In Shot Assets or the Library, use **Add reference image…** and arrange the images in the order you want the prompt to refer to them. The prompt assistant and generation use the same order. An empty list generates from the prompt alone.
 
-### Nano Banana 3 or Ideogram 4.6
+### Choosing an image model
 
 Next to **Generate** in Shot Assets and the Library you pick the image model. With Ideogram 4.6 Director chooses the workflow itself: **Image Edit** when the request has reference images, **Text to Image** when it has none. Both run from the bundled copies too, and you can choose your own files for them on the Setup page.
 
 - **Text to Image** keeps the size set in the workflow (2 megapixels) and gets the shape of the asset: square for people and objects, 16:9 for places and frames.
 - **Image Edit** treats image 1 as the picture being changed and the others as references. Director gives every image to the magic prompt and to the reference node in the same order, and scales image 1 to at most 2 megapixels and the others to at most 1, so that a 4K library image fits on a home graphics card. If image 1 has another shape than the asset needs, or is small, the new picture gets its own 2-megapixel canvas; otherwise the parts the edit did not touch are restored from image 1.
 - Both workflows rewrite your prompt with the local magic prompt before the picture is made. To send your own words unchanged, switch the "Magic prompt" node off in ComfyUI and save the workflow.
+
+## Optional partner workflows
+
+These three files run from Director's bundled copies. Guided setup leaves them out of the nine defaults. A missing partner node should affect only the corresponding option. Director checks the model variant in **Setup**. Account access, regional availability and cost are separate. These graphs have been checked offline against ComfyUI 0.49.3. A paid render is still unverified.
+
+| Bundled file | Where to select it | Inputs |
+|---|---|---|
+| `Director - Images - Seedream 5.5.json` | Shot Assets or Library → image model | Prompt alone or up to ten ordered images. Opaque 2K, square for people and objects, 16:9 for locations and frames. |
+| `Director - Seedance 2.6 - Reference Pictures.json` | Generate takes → Model and workflow → Seedance 2.6 · references | One to five pictures or one MP4, or both. Optional separate voice. 16:9. |
+| `Director - Seedance 2.6 - First and Last Frame.json` | Generate takes → Model and workflow → Seedance 2.6 · first + last frame | Assign both endpoints. Match their proportions. The first frame supplies the aspect ratio. |
+
+1. For a [Seedream edit](../skills/image-prompting/references/seedream.md), place the base first. Give each other image one purpose. A material close-up can supply the weave of a named panel. Check the original seams, lighting and face.
+2. In a story sequence, choose a [Seedance mode](../skills/video-prompting/references/seedance.md) manually. Both start at 720p with generated sound. Choose 4–30 whole seconds. In reference mode address pictures in order as `@image1`, `@image2` and so on. Preview the optional `@video1` and `@audio1` in the same dialog. Each upload is 2–30 seconds and up to 100 MB. Describe its purpose when asking for prompt help. The assistant receives only the selected stills and text. For two endpoints describe the change between them without tags.
+3. Check what will leave your computer. Uploading a clip stores it locally as ComfyUI input for the shot. Removing it from the selection leaves the file in place. Generation through your open ComfyUI window sends the prompt and selected media to the hosted service and spends ComfyUI credits. Use only material authorized for that service. Confirm the number of images or one video take in Director. Director cannot see your balance.
+4. Saved shot setups retain the selections. Each paid video needs fresh confirmation. Sequence batches skip these shots. Set new takes to zero to check existing takes in **Match the prompt**. Installed SHOT projects keep their installed video branch.
+
+See the [field guide](../docs/production-field-guide.md) for small comparisons you can try before planning a batch.
 
 ## Where they come from
 

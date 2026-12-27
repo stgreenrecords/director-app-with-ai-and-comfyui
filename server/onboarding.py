@@ -631,7 +631,7 @@ class Onboarding:
             reports = pipeline.health()
             result["files_in_folder"] = pipeline.files()[:200]
             result["jobs"] = [{k: r.get(k) for k in ("role", "label", "file", "status", "problems", "wires", "paid", "models")}
-                              for r in reports]
+                              for r in reports if not r.get("optional")]
         except Exception as error:
             result["health_error"] = str(error)
         return result
