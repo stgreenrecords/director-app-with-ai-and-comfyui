@@ -19,7 +19,7 @@ Evidence is marked **strong** (several independent authors, partly visible in th
 | 1 | Talking reference clip of a character | Face, build, manner and voice change between shots | MiniMax H3 locally, Seedance | Medium | Strong on Seedance, untested on MiniMax |
 | 2 | Close-up photos of materials beside the main picture | Plastic skin, one surface for everything | Nano Banana 3, Seedream; Ideogram to be tested | Small | Strong that it works; the gain is not measured |
 | 3 | A stated role for every reference | Light, background, pose or extra people leak in | Everywhere | Small | Strong |
-| 4 | Grey 3D blockout that sets camera, positions and cuts | Wrong camera path, people in the wrong places | LTX 2.5 with an extra adapter, Seedance | Large | Strong on Seedance; documentation only for LTX |
+| 4 | Grey 3D blockout that sets camera, positions and cuts | Wrong camera path, people in the wrong places | MiniMax H3, LTX 2.5 with an extra adapter, Seedance | Small first step, large in full | Strong on Seedance; one author on MiniMax, documentation only for LTX |
 | 5 | Regenerate only the bad part of a take | A good take is lost to three bad seconds | First and last frame workflows | Medium | Strong |
 | 6 | Voice first, then the picture | Lines do not fit the shot; pauses are lost | LTX, MiniMax H3, Seedance | Small to start | Strong |
 | 7 | A face portrait, and a separate sheet for body and clothes | Face drift, changed eye colour | Everywhere | Small | Medium |
@@ -81,17 +81,22 @@ A scene made of plain blocks at real size, one colour per person, with the plann
 - No arms or faces unless a gesture matters, and no small debris. The model copies what it sees.
 - Place the camera slightly further back; results tend to come out tighter.
 - Two people talking do not need one.
+- Let the place picture rule the look and the blockout only camera and timing. Describe every person and effect in words. Without this, one author got striped tubes for people and grey boxes for buildings.
+- Leave mouths off the grey figures: a moving grey mouth makes the model talk nonsense.
+- Mark where each face points, for example with a small white ball, and state how many people are in the shot.
+
+**The cheapest first step is a grey still, not a video.** Save the view of the planned camera from a 3D scene and give it to the image model as the layout, together with the character sheets. In the published pair we looked at, the desk, chair, racks, trolley, clock and doorway stay in the same places. A colour-coded floor plan seen from above is a lighter version of the same idea.
 
 **Possible routes**
 
 | Route | Needs | State |
 |---|---|---|
 | LTX 2.5 Layout to Render | The blockout, and a finished picture made from its first frame | Official adapter, separate download; the ComfyUI workflow has no sound |
-| MiniMax H3 reference video | The blockout as `<Video 1>` | To be tested |
+| MiniMax H3 reference video | The approved frame as `<Picture 1>`, the blockout as `<Video 1>` | One author did this for a drawn film on the hosted version; untested here |
 | MiniMax H3 Fun ControlNet | A control video | Described for the text-to-video model; may not combine with identity references |
 | Seedance | The blockout as a reference video | Best documented; paid |
 
-Test one blockout made in any 3D tool before building a scene editor.
+Test one simple scene made in any 3D tool before building a scene editor: first the grey still, then MiniMax, then LTX.
 
 ## 5. Regenerate only the bad part
 
@@ -106,6 +111,10 @@ Mark the good span. Director takes the real frames at its edges, makes a 3 to 5 
 - Put the clean recording back in the edit. Seedance speaks the line again in its own timing: one author measured lines up to 0.4 seconds off, another a start 0.4 to 0.9 seconds late.
 
 **Today.** The LTX music-video workflow keeps the supplied sound unchanged and builds the picture to it. Director recommends it only for music videos. If lip movement holds for speech, it could be offered for recorded lines too.
+
+For Seedance, one author found that attaching the recorded line itself, not a voice sample, was the only way to keep a real accent and sync. For an invented character, two authors cut a short sample from a line in an accepted take and attach it to every later shot.
+
+Another author reports that Seedance often stresses Russian words wrongly. They write the pronunciation beside each line, with the stressed syllable in capitals, and check it after every take.
 
 New words in a recorded voice need another route: the `LTXVReferenceAudio` node with the ID-LoRA adapter and about five seconds of speech. It is documented for LTX 2.3, not 2.5.
 
@@ -123,7 +132,7 @@ The author calls portrait and sheet a tie. The sheet also changed blue eyes to g
 
 **Today.** The `sheet` recipe asks for a front close-up, a waist-up view, two three-quarter views, a profile, a back view and three small expression faces on plain white.
 
-**Proposed, if the test supports it.** A front portrait as the only source of the face; a body and clothes sheet on even mid-grey; expressions on their own sheet; a comparison of eyes and marks against the portrait.
+**Proposed, if the test supports it.** A front portrait as the only source of the face; a body and clothes sheet on even mid-grey; expressions on their own sheet, since one author got a subtle expression only by attaching a picture of it; a comparison of eyes and marks against the portrait.
 
 ## 8. Edit from the original
 
@@ -137,6 +146,8 @@ Repeated edits visibly damage skin after five to ten passes. Make one change at 
 2. Render a draft. Judge movement, framing and acting, not skin.
 3. Finish it by **upscaling** (same take, little new detail) or by **rebuilding** from a depth map and the original pictures (real detail, slightly different performance).
 4. Add grain and titles last.
+
+Upscaling does not repair plastic skin. One author tried six upscalers, and none added texture that was missing. Regenerating those shots from better keyframes worked.
 
 **Today.** No finishing step. Local candidates are the LTX 2.5 Refine Details adapter and SeedVR2.
 
@@ -200,7 +211,7 @@ It would be a third entry in `IMAGE_ENGINES`. Creators prefer it for turning a l
 | 3 | One frame with and without material photos, Ideogram edit | Section 2 |
 | 4 | A recorded line through the LTX music-video workflow | Section 6 |
 | 5 | A bridge between two frames of a take | Section 5 |
-| 6 | One blockout through LTX Layout to Render | Section 4 |
+| 6 | One blockout in three steps: grey still as layout, grey video through MiniMax, then LTX Layout to Render | Section 4 |
 | 7 | Test 3 on Nano Banana 3 and Seedream 5.5 (paid) | Section 2 |
 
 Suggested order: tests 1 to 5; then roles, craft rules, the prompt check and LTX for recorded lines; then Seedream and Seedance; then whatever the tests support.
@@ -225,11 +236,11 @@ Suggested order: tests 1 to 5; then roles, craft rules, the prompt check and LTX
 - 1: [a short film workflow](https://higgsfield.ai/@adilinthewildtempo/blogs/make-a-cinematic-ai-short-film-with-higgsfield-the-workflow), [Arena Zero](https://higgsfield.ai/guides/arena-zero), [consistent animated characters](https://higgsfield.ai/@higgsfield.studio/blogs/how-to-create-consistent-ai-animated-characters)
 - 2: [creatures that look real](https://higgsfield.ai/@adilinthewildtempo/blogs/how-to-create-creatures-that-look-real-now-in-4k), [photo references for a dinosaur](https://higgsfield.ai/@adilinthewildtempo/blogs/10-000-vfx-vs-ai-who-wins), [a monster workshop](https://higgsfield.ai/@huongedit/blogs/xuong-quai-vat-video-ai-4k-seedance-2-5), [a 20-minute film](https://higgsfield.ai/@pythagoraspanda2246/blogs/how-i-made-a-20-minute-ai-film-the-queens-monster)
 - 3: [covering what must not transfer](https://higgsfield.ai/@lowlightstudioworld/blogs/how-to-get-chased-across-your-old-computer-s-minesweeper-with-happywan)
-- 4: [one ad with and without a blockout](https://higgsfield.ai/@khaledelrefay/blogs/delivery-ad-blender-vs-prompt), [boxes against mannequins](https://higgsfield.ai/@okihiro/blogs/magi-2-blender-previz-boxes)
+- 4: [one ad with and without a blockout](https://higgsfield.ai/@khaledelrefay/blogs/delivery-ad-blender-vs-prompt), [boxes against mannequins](https://higgsfield.ai/@okihiro/blogs/magi-2-blender-previz-boxes), [grey stills and a motion clip for MiniMax](https://higgsfield.ai/@acid_states/projects/scythers), [when the model copies the blockout](https://higgsfield.ai/@davro/blogs/doomsday-arrived-while-i-was-in-paris), [no mouths on grey figures](https://higgsfield.ai/@sandwerm/projects/maa-aayegi), [floor plans](https://higgsfield.ai/@gorillastudios/projects/ordinary-day)
 - 5: [replacing an opening with a bridge](https://higgsfield.ai/@xmrabba/blogs/the-monolith-kling-4-5-workflow), [two four-second bridges](https://higgsfield.ai/@callsheetlab/blogs/how-i-remade-my-anime-short-twelve-in-kling-4-5)
-- 6: [a real voice, measured](https://higgsfield.ai/@alpius/blogs/magi-2-with-a-real-voice-ugc-with-seed-audio-1-5-for-under-half-the-seedance-price), [late and faster speech](https://higgsfield.ai/@trymaliah/blogs/ugc-ads-parenting-app-seedance)
-- 7: [sheet against portrait, 30 stills](https://higgsfield.ai/@ricardopujol/blogs/does-a-character-sheet-beat-one-mugshot-i-scored-30-stills-to-find-out)
+- 6: [a real voice, measured](https://higgsfield.ai/@alpius/blogs/magi-2-with-a-real-voice-ugc-with-seed-audio-1-5-for-under-half-the-seedance-price), [late and faster speech](https://higgsfield.ai/@trymaliah/blogs/ugc-ads-parenting-app-seedance), [the recorded line itself](https://higgsfield.ai/@aizuriet_scl/projects/angel-studios-night-talk-show), [voice samples and Russian stress](https://higgsfield.ai/@riemannchinchilla1431/projects/together), [voices from earlier clips](https://higgsfield.ai/@craftsmandragonfly1792/projects/unholy-combination)
+- 7: [sheet against portrait, 30 stills](https://higgsfield.ai/@ricardopujol/blogs/does-a-character-sheet-beat-one-mugshot-i-scored-30-stills-to-find-out), [expressions by picture](https://higgsfield.ai/@chip_frames/projects/a-long-lunch)
 - 8: [fix the start frame](https://higgsfield.ai/@bravinostore/blogs/fix-the-start-frame-not-the-video-how-we-saved-an-ai-ad-for-1-credit)
-- 9: [finishing a 480p take](https://higgsfield.ai/@alpius/blogs/draft-mode-without-draft-mode-finish-your-480p-seedance-take-at-4k), [SeedVR2 in ComfyUI](https://higgsfield.ai/@murdocprod/blogs/how-i-turned-480p-seedance-2-5-videos-into-cinematic-1080p-with-comfyui)
+- 9: [finishing a 480p take](https://higgsfield.ai/@alpius/blogs/draft-mode-without-draft-mode-finish-your-480p-seedance-take-at-4k), [SeedVR2 in ComfyUI](https://higgsfield.ai/@murdocprod/blogs/how-i-turned-480p-seedance-2-5-videos-into-cinematic-1080p-with-comfyui), [regenerate instead of upscaling](https://higgsfield.ai/@atman/projects/hands-open)
 - 10: [camera and lens wording](https://higgsfield.ai/@rahamthebuilder/blogs/ai-video-camera-and-lens-guide-24mm-to-200mm-free-skill), [25 film looks](https://higgsfield.ai/@mattozstudio/blogs/one-shot-25-film-looks-what-camera-words-actually-do-in-seedance-2-5), [plastic portraits](https://higgsfield.ai/@nishitbaria/blogs/why-ai-portraits-look-like-plastic), [96 clips from start and end frames](https://higgsfield.ai/@studio_suksuk/blogs/make-photoreal-product-commercials-with-blender-previz-seedance-2-5-8-ads-96-clips-850-credits)
 - 11: [a chase film and its faults](https://higgsfield.ai/@onceuponahighshow/blogs/a-120-second-ai-chase-film-480-credits-5-versions-and-everything-that-broke-so-yours-costs-half)
