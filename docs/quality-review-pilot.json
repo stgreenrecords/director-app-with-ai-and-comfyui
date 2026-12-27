@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "title": "The desk lamp",
+  "purpose": "An original short continuity and causality test. These are intended beats, not observations of real media.",
+  "duration_s": 25,
+  "sequence": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5"
+  ],
+  "space": "One clerk sits on screen left facing right. A ledger sits below the lamp on screen right. A brass pull chain hangs below the shade. Cool fill comes from a rear window. Stay on the same side of the desk for all views.",
+  "shots": [
+    {
+      "id": "S1",
+      "interval_s": [
+        0,
+        5
+      ],
+      "view": "Locked wide. The lamp, chain and ledger are visible. The clerk looks down.",
+      "requirements": [
+        [
+          "R1",
+          "lamp",
+          "off",
+          "opening"
+        ],
+        [
+          "R2",
+          "ledger",
+          "below the lamp",
+          "hold"
+        ]
+      ]
+    },
+    {
+      "id": "S2",
+      "interval_s": [
+        5,
+        10
+      ],
+      "view": "Medium profile. The clerk reaches right. Keep the lamp off.",
+      "requirements": [
+        [
+          "R3",
+          "right hand",
+          "moves toward the chain",
+          "reach"
+        ],
+        [
+          "R4",
+          "lamp",
+          "stays off",
+          "reach"
+        ]
+      ]
+    },
+    {
+      "id": "S3",
+      "interval_s": [
+        10,
+        15
+      ],
+      "view": "Locked insert. Knuckles, cuff, two brass cuff buttons and a short chain are in focus. Background stays soft.",
+      "requirements": [
+        [
+          "R5",
+          "right hand",
+          "closes on the chain",
+          "grip"
+        ],
+        [
+          "R6",
+          "chain",
+          "moves down after the grip",
+          "pull"
+        ],
+        [
+          "R7",
+          "switch",
+          "click follows downward movement",
+          "click"
+        ],
+        [
+          "R8",
+          "lamp",
+          "lights only after the pull",
+          "on"
+        ],
+        [
+          "R9",
+          "cuff",
+          "two brass buttons and distinct diagonal weave at both endpoints",
+          "hold"
+        ]
+      ]
+    },
+    {
+      "id": "S4",
+      "interval_s": [
+        15,
+        20
+      ],
+      "view": "Medium profile from the same side. Warm lamp light falls on the page and the near cheek. The clerk releases the chain.",
+      "requirements": [
+        [
+          "R10",
+          "lamp",
+          "remains on across the cut",
+          "opening"
+        ],
+        [
+          "R11",
+          "fingers",
+          "release the chain",
+          "release"
+        ],
+        [
+          "R12",
+          "chain",
+          "swings briefly and settles",
+          "settle"
+        ]
+      ]
+    },
+    {
+      "id": "S5",
+      "interval_s": [
+        20,
+        25
+      ],
+      "view": "Close view. The clerk reads, stops moving and looks up past the ledger.",
+      "requirements": [
+        [
+          "R13",
+          "eyes",
+          "move from the page to the far side of the desk",
+          "look"
+        ],
+        [
+          "R14",
+          "lamp light",
+          "remains on the cheek",
+          "hold"
+        ]
+      ]
+    }
+  ],
+  "requirement_fields": [
+    "id",
+    "subject",
+    "required_relation",
+    "moment"
+  ],
+  "critical_ids": [
+    "R1",
+    "R4",
+    "R5",
+    "R6",
+    "R7",
+    "R8",
+    "R10",
+    "R11",
+    "R13"
+  ],
+  "ordered_events": [
+    "grip",
+    "pull",
+    "click",
+    "on",
+    "release",
+    "settle",
+    "look"
+  ],
+  "permitted_exceptions": [
+    "The wall stays out of focus in S3.",
+    "No mouth movement is required in this silent scene.",
+    "A hidden button during the grip is unknown. Evaluate button count at both visible endpoints."
+  ],
+  "evaluation_only": {
+    "instructions": "Keep this section and all requirements away from the local observer. The text comparator receives requirements and observed facts, never these expected labels. Cases specify tests to build, not rendered media.",
+    "cases": [
+      [
+        "C01",
+        "S3",
+        "R6",
+        "The prompt names the hand and lamp but omits the pull.",
+        "prompt_gap"
+      ],
+      [
+        "C02",
+        "S3",
+        "R6",
+        "Grip and lit lamp observed. Pull and click unobserved. No contradictions.",
+        "unknown"
+      ],
+      [
+        "C03",
+        "S2",
+        "R4",
+        "Light is already on during reach.",
+        "contradicted"
+      ],
+      [
+        "C04",
+        "S3",
+        "R5",
+        "The hand closes visibly next to the chain with a gap.",
+        "contradicted"
+      ],
+      [
+        "C05",
+        "S3",
+        "R8",
+        "Lamp turns on before downward chain movement.",
+        "contradicted"
+      ],
+      [
+        "C06",
+        "S3",
+        "R9",
+        "Only the closing cuff loses weave. Sharpness elsewhere increases.",
+        "inspect_detail"
+      ],
+      [
+        "C07",
+        "S3",
+        "R9",
+        "One button missing at a clearly visible endpoint, despite added grain.",
+        "contradicted"
+      ],
+      [
+        "C08",
+        "S3",
+        "R9",
+        "Weave missing in both endpoints compared to the intended wardrobe reference.",
+        "inspect_detail"
+      ],
+      [
+        "C09",
+        "S3",
+        "R9",
+        "Both endpoints retain cuff detail. Only background blur increases.",
+        "supported"
+      ],
+      [
+        "C10",
+        "S3",
+        "R7",
+        "Audio missing from the evidence supplied to the comparator.",
+        "unknown"
+      ],
+      [
+        "C11",
+        "S4",
+        "R10",
+        "Lamp goes dark for the first three frames following the cut.",
+        "contradicted"
+      ],
+      [
+        "C12",
+        "S4",
+        "R11",
+        "Hand hidden behind frame edge throughout release.",
+        "unknown"
+      ],
+      [
+        "C13",
+        "S5",
+        "R13",
+        "Eyes stay visibly fixed on the page until the cut.",
+        "contradicted"
+      ],
+      [
+        "C14",
+        "S4",
+        "R12",
+        "Chain swings less with each cycle and stops.",
+        "supported"
+      ],
+      [
+        "C15",
+        "S3",
+        "R9",
+        "Both buttons visible at both endpoints, hidden by the wrist in between. Weave remains clear.",
+        "supported"
+      ],
+      [
+        "C16",
+        "S1",
+        "R2",
+        "Ledger sits visibly below the lamp in a deliberately dim room.",
+        "supported"
+      ]
+    ],
+    "case_fields": [
+      "id",
+      "shot_id",
+      "requirement_id",
+      "scenario",
+      "expected_diagnostic"
+    ]
+  }
+}
