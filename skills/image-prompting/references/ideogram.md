@@ -43,12 +43,16 @@ Director sets the shape of the picture for each kind of asset, the seed and the 
 - **Character view.** An edit whose first sentence says it is a new photograph of the person in image 1, from the named side, on the same plain ground in the same light.
 - **Prop.** One object, whole in the frame, on plain grey, its material and wear named, no hands, no lettering unless it carries some.
 - **Empty location plate.** Say that the place is empty. With references of the place, name what must stay (layout, materials, fittings) and then the new camera position.
-- **First and last frame.** The place is image 1: keep it, and add the people and objects from the other images, each with a position, a facing and a state. The last frame repeats the camera and light sentences of the first.
+- **First and last frame, the place seen from this shot's camera.** The place is image 1: keep it, and add the people and objects from the other images, each with a position, a facing and a state.
+- **First and last frame from any other camera position.** A picture of the place holds its own camera, and moving it to the last position is not enough by itself. Keep the prompt short, about 150 words, and in this order: "A new photograph" with the camera height, distance and direction; the action; what is seen from there and what fills the frame; who is in image 1; the place in words; and last, that the picture of the place shows only its materials and fittings. Say that the picture is not divided into panels when image 1 is an identity sheet.
+- **A frame that looks at a side of the place its picture does not show.** Leave the picture of the place out and describe that side in words. With the picture attached, the wall it shows comes back.
+- **Both frames.** The last frame repeats the camera and light sentences of the first.
 
 ## Common failures and the sentence that prevents them
 
 | In the image | Write |
 |---|---|
+| The camera of a reference came along | "A new photograph" first, then the camera, the action and what is seen from there, in a short prompt, with that reference last |
 | Nothing changed | The change in the first sentence, in physical terms, and a shorter keep clause |
 | The background of a reference came along | "Ignore the background and the light of image 2" |
 | Two people swapped or merged | One sentence each: image number, place in the frame, what each wears |

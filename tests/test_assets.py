@@ -228,12 +228,15 @@ class AssetTests(unittest.TestCase):
         self.studio.adopt(self.shot, "prop:Tom_s_phone:main", "input:phone.png")
         first = self.by_id()["frame:Tom_on_the_road:first"]
         self.assertEqual(first["status"], "missing")
-        self.assertEqual(first["refs"][:3], ["library:locations/road/views/front.png", "library:characters/Tom.png",
-                                             "library:characters/Tom_back.png"])
+        # the road was chosen from another view, so it comes last: image 1 would hold that view's camera
+        self.assertEqual(first["refs"], ["library:characters/Tom.png", "library:characters/Tom_back.png",
+                                         "library:props/Tom_s_phone.png", "library:locations/road/views/front.png"])
         # the approved object the plan names is a reference of the frame too, and the prompt says which image it is
-        self.assertEqual(first["refs"][3], "library:props/Tom_s_phone.png")
-        self.assertIn("Image 4 shows Tom's phone", first["default_prompt"])
-        self.assertIn("no writing except what the objects shown carry", first["default_prompt"])
+        self.assertIn("Tom is the person in images 1 and 2", first["default_prompt"])
+        self.assertIn("Tom's phone is the object in image 3", first["default_prompt"])
+        self.assertTrue(first["default_prompt"].startswith("A new photograph, "))
+        self.assertIn("Image 4 shows only the materials and fittings of this place", first["default_prompt"])
+        self.assertIn("no writing except on the objects shown", first["default_prompt"])
         self.studio.adopt(self.shot, "frame:Tom_on_the_road:first", "input:first.png")
         setup = self.studio.setup_images(self.shot)
         self.assertEqual(setup["first"]["token"], "library:frames/Tom_on_the_road/first.png")
@@ -243,6 +246,50 @@ class AssetTests(unittest.TestCase):
         self.assertEqual([v["label"] for v in catalog["character:Tom"]["variants"]], ["sheet", "back"])
         self.assertIn("frame:Tom_on_the_road", catalog)
 
+    def test_a_view_made_for_this_shot_stays_image_1_and_keeps_its_camera(self):
+        picture(self.root / "in/view.png", (5, 5, 5))
+        self.studio.adopt(self.shot, "location:road:tom_on_the_road", "input:view.png")
+        first = self.by_id()["frame:Tom_on_the_road:first"]
+        self.assertEqual(first["refs"], ["library:locations/road/views/tom_on_the_road.png", "library:characters/Tom.png"])
+        self.assertIn("Image 1 shows this place from the camera position of this shot", first["default_prompt"])
+        self.assertNotIn("A new photograph", first["default_prompt"])
+
+    def test_a_place_without_people_is_a_new_photograph_when_its_view_is_from_elsewhere(self):
+        shot_answers = self.plans.load(self.shot)["answers"]
+        self.plans.save(self.shot, {**{key: {} for key in shot_answers}, "location": {"choice": ["Forest road"]},
+                                    "visible": {"text": "The open gate at the end of the road"}}, "LTX")
+        self.studio.use_variant(self.shot, "location:road:tom_on_the_road", "location:road:front")
+        first = self.by_id()["frame:Tom_on_the_road:first"]
+        self.assertEqual(first["refs"], ["library:locations/road/views/front.png"])
+        self.assertTrue(first["default_prompt"].startswith("A new photograph, "))
+        self.assertIn("No people are in the picture", first["default_prompt"])
+        self.assertIn("In the frame: The open gate at the end of the road.", first["default_prompt"])
+        self.assertIn("Image 1 shows only the materials and fittings of this place", first["default_prompt"])
+
+    def test_a_new_camera_position_is_described_and_the_persons_own_words_stay(self):
+        def words(angle):
+            return assets.recipe("frame", which="first", place_image=2, new_camera=True, cast=[("Tom", [1])], angle=angle,
+                                 state="Tom waits").split(". ")[0]
+        self.assertIn("looks steeply down from high above", words("High"))
+        self.assertIn("behind the main person", words("From behind"))
+        self.assertIn("High, from the ceiling corner; the camera looks steeply down", words("High, from the ceiling corner"))
+        self.assertTrue(words("Through the yellow window").endswith("Through the yellow window"))   # not "low"
+
+    def test_a_frame_prompt_saved_before_the_new_order_keeps_the_images_it_numbers(self):
+        frame, road = "frame:Tom_on_the_road:first", "library:locations/road/views/front.png"
+        self.studio.use_variant(self.shot, "location:road:tom_on_the_road", "location:road:front")
+        state = self.studio._state(self.shot)
+        state[frame] = {"prompt": "Image 1 is the road, image 2 is Tom."}          # as an older Director saved it
+        self.studio._save_state(self.shot, state)
+        self.assertEqual(self.by_id()[frame]["refs"][0], road)
+        self.assertEqual(self.by_id()["frame:Tom_on_the_road:last"]["refs"][-1], road)
+        self.studio.set_prompt(self.shot, frame, "Image 1 is the road at night, image 2 is Tom.")
+        self.assertEqual(self.by_id()[frame]["refs"][0], road)                     # edited, the numbers still hold
+        self.studio.set_prompt(self.shot, frame, None)
+        self.assertEqual(self.by_id()[frame]["refs"][-1], road)
+        self.studio.set_prompt(self.shot, frame, "Image 1 is Tom, image 2 is the road.")
+        self.studio.set_prompt(self.shot, frame, "Image 1 is Tom at dusk, image 2 is the road.")
+        self.assertEqual(self.by_id()[frame]["refs"][-1], road)
 
     def test_neighbouring_shots_approved_take_is_offered_as_a_frame(self):
         nxt = self.inbox.add_shot("The house")["id"]

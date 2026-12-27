@@ -95,7 +95,7 @@ class ShippedHelpers(unittest.TestCase):
         chosen = helpers.load(self.root, "image", {"image": ["creature-design", "no-such-helper", "../outside"]})
         self.assertEqual(helpers.files(chosen), ["creature-design/references/decisions.md"])
         self.assertEqual(helpers.load(self.root, "image", {"image": []}), [])     # an empty list switches them off
-        self.assertEqual(len(helpers.load(self.root, "video", {"image": []})), 4)  # other requests keep Director's list
+        self.assertEqual(len(helpers.load(self.root, "video", {"image": []})), 5)  # other requests keep Director's list
 
     def test_the_limit_cuts_at_a_whole_card(self):
         entries = helpers.load(self.root, "image", limit=3000)
@@ -148,6 +148,8 @@ class ShippedHelpers(unittest.TestCase):
             self.assertIn(part, idea)
         self.assertNotIn("**AD1 ", idea)                       # production order belongs to the shot split
         self.assertIn("**AD1 ", split)
+        self.assertIn("**CC2 ", split)
+        self.assertIn("**VL3 ", split)
         self.assertLess(split.index("stitching-shots/SKILL.md"), split.index("== Craft helpers"))
         self.assertIn("**SD1 ", board.proposal_request("script", ""))
         self.assertNotIn("Craft helper", board.proposal_request("logline", ""))

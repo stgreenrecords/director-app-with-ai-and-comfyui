@@ -10,7 +10,7 @@ function healthProblems(health) {
 }
 const studio = { board: null, assets: null, assetsPrint: "", timer: null, openPrompt: new Set(), busyNeed: "",
   referenceDrafts: new Map() };
-state.view = localStorage.getItem("studio.view") || "sequence";
+state.view = location.hash === "#cinematography" ? "story" : localStorage.getItem("studio.view") || "sequence";
 state.step = localStorage.getItem("studio.step") || "plan";
 const STEPS = [["plan", "Plan"], ["assets", "Assets"], ["takes", "Takes"], ["final", "Final"]];
 

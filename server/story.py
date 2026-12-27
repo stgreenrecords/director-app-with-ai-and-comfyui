@@ -31,6 +31,14 @@ STAGES = {"idea": "the idea", "split": "the shot split", "review": "the whole pl
 MODES = {"own": "The director brings the script and the shot split", "together": "Developed together with the assistant"}
 FIELDS = ("idea", "logline", "format", "length", "genre", "script")
 ROW_FIELDS = ("title", "action", "purpose", "seconds", "framing", "join")
+CAMERA_REVIEW = (
+    "Review cinematography across the entire sequence, including nonadjacent repetitions. Compare the opening, "
+    "build and climax, or verses, choruses and bridge where present. Track the dominant crop, viewpoint, lens "
+    "when known, movement, subject and direction of gaze. Respect the director's intentional repeats. Flag long "
+    "runs of the same view, gratuitous moves, absent spatial context or missing details only when they cost "
+    "the viewer something. Name the affected shots and suggest a motivated change using existing story beats. "
+    "Do not impose quotas. Singing alone does not require a large face or direct address."
+)
 
 CHALLENGE_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -143,6 +151,10 @@ class StoryBoard:
         if self._reconcile(story):
             self._write(story)
         return self._view(story)
+
+    def camera_rows(self) -> list[dict]:
+        """A review reads the saved split without reconciling or writing the sequence."""
+        return self._raw(strict=True)["shots"]
 
     def _reconcile(self, story: dict) -> bool:
         """Keep the split and the sequence in step: every sequence shot has a row; rows of removed shots are unlinked."""
@@ -266,6 +278,10 @@ class StoryBoard:
             lines += [row.get("action") or "_not described yet_", ""]
             if row.get("framing"):
                 lines += [f"*Framing and camera:* {row['framing']}", ""]
+            if row.get("camera_section"):
+                lines += [f"*Section starts here:* {row['camera_section']}", ""]
+            if row.get("camera_note"):
+                lines += [f"*Intentional repetition:* {row['camera_note']}", ""]
             if row.get("join"):
                 lines += [f"*Join to the next shot:* {row['join']}", ""]
         if not story["shots"]:
@@ -326,6 +342,12 @@ class StoryBoard:
 
     @staticmethod
     def _fill(row: dict, item: dict):
+        for key in ("camera_section", "camera_note"):
+            if key in item:
+                if value := clean(item[key], 400):
+                    row[key] = value
+                else:
+                    row.pop(key, None)
         for key in ("title", "action", "purpose", "framing", "join"):
             if key in item:
                 row[key] = clean(item[key], 300 if key == "title" else 6000 if key == "action" else 1500)
@@ -431,6 +453,10 @@ class StoryBoard:
         if with_split:
             lines += ["### Shot split", ""]
             for number, row in enumerate(story["shots"], 1):
+                if row.get("camera_section"):
+                    lines.append(f"Section starting at shot {number}: {row['camera_section']}")
+                if row.get("camera_note"):
+                    lines.append(f"Intentional repetition at shot {number}: {row['camera_note']}")
                 seconds = f"{row['seconds']:g} s" if isinstance(row.get("seconds"), (int, float)) else "length not set"
                 lines += [f"{number}. {row['title'] or 'Untitled'} ({seconds})",
                           f"   Purpose: {row.get('purpose') or 'not stated'}",
@@ -529,7 +555,7 @@ class StoryBoard:
                       "an order that escalates; are there shots that repeat a beat, shots that carry two beats and should be "
                       "split, beats with no shot, a weak opening or ending, missing set-ups for later pay-offs, unclear "
                       "geography or continuity between neighbouring shots; do the lengths add up to the target length and "
-                      "is the pacing right for the format. In each finding list the shot numbers it concerns.",
+                      "is the pacing right for the format. In each finding list the shot numbers it concerns.", CAMERA_REVIEW,
                       "",
                       "Then run the stitching-shots skill on EVERY pair of neighbouring shots, in order: will the end of "
                       "one cut cleanly to the start of the next? Return one `joins` entry per pair with `from` and `to` "
@@ -570,7 +596,7 @@ class StoryBoard:
                  "Your one aim: make this as gripping and as unexpected as it can be, so that a viewer has no moment at "
                  "which they would stop watching. Structure (the planning-script skill) and the cuts between shots (the "
                  "stitching-shots skill) have already been checked and the director has answered those points; do not "
-                 "repeat that work. Follow the story-review skill at the end.", "",
+                 "repeat that work. Follow the story-review skill at the end.", CAMERA_REVIEW, "",
                  "Go through the plan as a viewer would, shot by shot, in order, knowing only what has been shown so far. "
                  "For every shot return one `curve` entry: `shot` (number), `pull` (1 to 5: how strongly the viewer wants "
                  "to see what comes next at the end of this shot; 5 = cannot look away, 1 = would stop here), `expects` "
@@ -716,7 +742,9 @@ class StoryBoard:
                       "give each shot `framing` (shot size, angle, and whether the camera is locked or how it moves) and "
                       "`join` (how its last moment cuts to the next shot: the pattern from the skill, what matches across "
                       "the cut and what changes; for the last shot, how the piece ends). Write each `action` so that its "
-                      "first and last state are explicit."],
+                      "first and last state are explicit.", CAMERA_REVIEW,
+                      "Include the camera height, side, starting and ending crop in framing. In notes describe the "
+                      "pattern across sections and the reason for deliberate returns to a view."],
         }[kind]
         cards = self.craft_cards({"script": "story", "split": "split"}[kind]) if kind in ("script", "split") else []
         lines = [f"You are the script consultant for {self.cfg.get('project_blurb') or 'this project'}.", "", *self._rules(),
@@ -747,6 +775,8 @@ class StoryBoard:
             out = [f"{label}: shot {i + 1}, {row['title'] or 'untitled'}{seconds}",
                    f"  What happens: {row.get('action') or 'not described'}",
                    f"  Framing and camera: {row.get('framing') or 'not stated'}"]
+            if row.get("camera_note"):
+                out.append(f"  Intentional repetition: {row['camera_note']}")
             if row.get("join") and i < len(rows) - 1:
                 out.append(f"  Planned join to shot {i + 2}: {row['join']}")
             prompt = approved_prompts.get(row.get("shot_id"))
@@ -762,6 +792,8 @@ class StoryBoard:
                 if found else []
 
         lines = ["== Stitching: this shot between its neighbours ==",
+                 "Keep the planned crop, angle and camera path. Never add a blanket demand for camera motion, "
+                 "a large face or a gaze into the lens to every shot. Flag conflicts with the plan in questions.",
                  "Apply the stitching-shots skill. The first moment you describe must continue from the last moment of the "
                  "previous shot, and the last moment must leave exactly what the next shot starts from: position in frame, "
                  "direction of travel and of gaze, pose, wardrobe, props, injuries, light, weather and sound. Do not begin "

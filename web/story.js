@@ -47,7 +47,8 @@ function collectStory() {
     finding_notes: Object.fromEntries([...holder.querySelectorAll(".st-note")].map(node => [node.dataset.finding, node.value])),
     shots: [...holder.querySelectorAll(".st-row")].map(row => ({ id: row.dataset.id, title: $(".st-title", row).value,
       action: $(".st-action", row).value, purpose: $(".st-purpose", row).value, seconds: $(".st-seconds", row).value,
-      framing: $(".st-framing", row).value, join: $(".st-join", row).value })),
+      framing: $(".st-framing", row).value, join: $(".st-join", row).value,
+      camera_section: $(".st-camera-section", row).value, camera_note: $(".st-camera-note", row).value })),
     answers: [...holder.querySelectorAll(".st-answer")].map(node => ({ q: node.dataset.q, a: node.value })),
   };
 }
@@ -73,6 +74,7 @@ function saveStory(extra) {
       clear();
       story.dirty = revision !== story.revision;
       paintStoryStatus();
+      if (!story.dirty) refreshCameraReview();
       return story.data;
     } catch (error) {
       story.dirty = true;
@@ -439,6 +441,13 @@ function paintStory() {
   const total = el("p", "hint");
   total.id = "st-total";
   split.append(total);
+  const camera = el("details", "st-camera");
+  camera.id = "st-camera";
+  const deepLink = location.hash === "#cinematography";
+  camera.open = deepLink || story.cameraOpen || false;
+  camera.ontoggle = () => { if (camera.isConnected) story.cameraOpen = camera.open; };
+  camera.append(el("summary", "", "Cinematography review"), el("div", "st-camera-body"));
+  split.append(camera);
   const rows = el("div", "st-rows");
   data.shots.forEach((row, index) => rows.append(shotRow(row, index, data.shots.length)));
   if (!data.shots.length) rows.append(el("p", "hint", "No shots yet. Add them yourself or let the assistant propose a split from the script."));
@@ -487,7 +496,12 @@ function paintStory() {
   }
 
   paintStoryStatus();
+  refreshCameraReview();
   $("#main").scrollTop = scroll;
+  if (deepLink && data.shots.length) {
+    camera.scrollIntoView({block: "start"});
+    history.replaceState(history.state, "", location.pathname + location.search);
+  }
   if (active) { const node = document.getElementById(active.id); if (node) { node.focus(); try { node.setSelectionRange(active.at, active.at); } catch { /* not a text field */ } } }
 }
 
@@ -564,12 +578,149 @@ function shotRow(row, index, count) {
   const pair = el("div", "st-pair");
   pair.append(framing, join);
   node.append(top, action, purpose, pair);
+  const notes = el("details", "st-camera-notes");
+  const part = input("", row.camera_section, "Start a section here, for example Verse 1");
+  const note = input("", row.camera_note, "Why repeat this view?");
+  part.className = "st-camera-section";
+  note.className = "st-camera-note";
+  part.maxLength = note.maxLength = 400;
+  const fields = el("div", "st-pair");
+  fields.append(part, note);
+  notes.append(el("summary", "hint", "Section and intentional repetition"), fields);
+  notes.open = Boolean(part.value || note.value);
+  node.append(notes);
   if (row.join_check) {
     const check = el("div", `st-join-check ${row.join_check.status}`);
     check.append(el("b", "", `Cut to shot ${index + 2}: ${JOIN_TEXT[row.join_check.status]}`), el("span", "chip", row.join_check.kind || "join"), el("span", "", row.join_check.note));
     node.append(check);
   }
   return node;
+}
+
+const CAMERA_NAMES = {
+  size: "Framing", angle: "Viewpoint", motion: "Movement", lens: "Lens", wide: "Wide", medium: "Medium",
+  close: "Close-up", detail: "Detail", overhead: "Overhead", low: "Low", high: "High", shoulder: "Over the shoulder",
+  side: "Side", back: "Rear", front: "Front", level: "Eye level", static: "Locked", mounted: "Body mount",
+  orbit: "Arc", out: "Pull back", in: "Push in", pan: "Pan", track: "Tracking", crane: "Crane",
+  zoom: "Zoom", handheld: "Handheld", direct: "Direct gaze", face: "Large face requested",
+  moving: "Continuous motion requested", split: "Shot split", plan: "Plan", setup: "Saved prompt",
+  take: "Approved take prompt",
+};
+
+function cameraJump(number, label) {
+  const btn = el("button", "btn btn-sm btn-ghost", label);
+  btn.type = "button";
+  btn.onclick = () => {
+    const target = document.querySelectorAll(".st-row")[number - 1];
+    target?.scrollIntoView({block: "center"});
+    target?.querySelector(".st-framing")?.focus({preventScroll: true});
+  };
+  return btn;
+}
+
+function drawCameraReview(box, report) {
+  const {rows, runs, missing, sections} = report;
+  const names = CAMERA_NAMES;
+  const label = (key, value) => !value ? "—" : key === "lens" ? value + " mm" : names[value];
+  const count = key => rows.filter(r => r.size === key).length;
+  const chips = el("div", "st-line");
+  for (const key of ["wide", "medium", "close", "detail"]) chips.append(el("span", "chip", names[key] + " · " + count(key)));
+  chips.append(el("span", "chip", "Unspecified size · " + rows.filter(r => !r.size).length));
+  box.append(chips, el("p", "hint", "Local text check only. The table uses the plan first, then the split, saved prompt and selected take prompt. A dash means no recognized term. Repeats are allowed."));
+  for (const key of missing) {
+    const hints = {wide: "No dominant wide shot was identified. Check where the audience learns the layout.",
+      detail: "No dedicated detail was identified. Would an insert clarify an action?",
+      static: "No locked camera was identified. Could the subject carry a beat alone?"};
+    box.append(el("div", "st-camera-hint", hints[key]));
+  }
+  const grouped = new Map();
+  for (const run of runs) {
+    const range = run.start + "–" + run.end;
+    if (!grouped.has(range)) grouped.set(range, {...run, labels: []});
+    grouped.get(range).labels.push(run.value === true ? names[run.key] : names[run.key] + " · " + names[run.value]);
+  }
+  for (const [range, run] of grouped) {
+    const item = el("div", "st-camera-run");
+    item.append(cameraJump(run.start, range));
+    for (const text of run.labels) item.append(el("span", "chip", text));
+    if (run.seconds != null) item.append(el("span", "hint", run.seconds + " s"));
+    if (run.noted) item.append(el("span", "chip", "Includes a director’s note"));
+    box.append(item);
+  }
+  const conflicts = rows.filter(r => r.flags.length);
+  if (conflicts.length) {
+    const links = el("div", "st-line");
+    links.append(el("strong", "", "Check differences"));
+    for (const r of conflicts) links.append(cameraJump(r.number, "#" + r.number + " · " + r.flags.map(k => names[k]).join(", ")));
+    box.append(links);
+  }
+  if (sections.length < 2) box.append(el("p", "hint", "Mark section starts on shot rows to compare scenes or parts of a song."));
+  const scroller = el("div", "st-camera-scroll");
+  const table = el("table");
+  const head = table.createTHead().insertRow();
+  const keys = ["size", "angle", "motion", "lens"];
+  for (const title of ["Shot", ...keys.map(k => names[k]), "Sources"]) head.append(el("th", "", title));
+  const body = table.createTBody();
+  for (const r of rows) {
+    const part = sections.find(s => s.start === r.number);
+    if (part && sections.length > 1) {
+      const cell = body.insertRow().insertCell();
+      cell.colSpan = 6;
+      cell.className = "st-camera-part";
+      cell.textContent = (part.name || "Opening") + " · " + part.start + "–" + part.end;
+      if (part.same) cell.append(el("span", "chip", "Same recognized setups as the previous section"));
+    }
+    const line = body.insertRow();
+    line.insertCell().append(cameraJump(r.number, r.number + " · " + (r.title || "Untitled")));
+    for (const k of keys) {
+      const cell = line.insertCell();
+      cell.textContent = label(k, r[k]);
+      if (r.flags.includes(k)) cell.className = "st-camera-diff";
+    }
+    const detail = el("details");
+    detail.append(el("summary", "", r.flags.length ? "Compare" : "Show"));
+    for (const [source, values] of Object.entries(r.sources)) {
+      const text = keys.flatMap(k => values[k].map(v => label(k, v))).join(" · ");
+      const description = source === "split" ? r.framing : source === "plan" ? r.plan_text : "";
+      detail.append(el("strong", "", names[source]), el("div", "", text || "—"));
+      if (description) {
+        const original = el("div", "hint", description);
+        original.dataset.raw = "";
+        detail.append(original);
+      }
+    }
+    if (r.note) {
+      const note = el("p", "", r.note);
+      note.dataset.raw = "";
+      detail.append(note);
+    }
+    line.insertCell().append(detail);
+  }
+  scroller.append(table);
+  box.append(scroller);
+}
+
+let cameraRequest = 0;
+async function refreshCameraReview() {
+  const panel = $("#st-camera");
+  if (!panel) return;
+  const request = ++cameraRequest;
+  panel.hidden = !story.data.shots.length;
+  if (panel.hidden) return;
+  const box = $(".st-camera-body", panel);
+  try {
+    const report = await api("/api/story/cinematography");
+    if (!panel.isConnected || request !== cameraRequest) return;
+    const summary = $("summary", panel);
+    summary.textContent = "Cinematography review";
+    const ranges = new Set(report.runs.map(r => r.start + "-" + r.end));
+    summary.append(el("span", "chip", "Repeated runs · " + ranges.size),
+      el("span", "chip", "Shots to compare · " + report.rows.filter(r => r.flags.length).length));
+    box.replaceChildren();
+    drawCameraReview(box, report);
+  } catch (error) {
+    if (panel.isConnected && request === cameraRequest) box.replaceChildren(el("p", "hint", error.message));
+  }
 }
 
 function splitProposal(proposal, data) {

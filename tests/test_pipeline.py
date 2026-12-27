@@ -294,6 +294,15 @@ class PipelineTests(unittest.TestCase):
                    "3": {"class_type": "LTXVImgToVideoInplace", "inputs": {"image": ["2", 0], "strength": 1}}}
         self.assertEqual(compose.describe(inplace, pipeline.parse_api(inplace))["kind"], "first")
 
+    def test_a_song_given_to_a_guide_node_is_not_offered_as_the_first_frame(self):
+        api = {"1": {"class_type": "LoadAudio", "inputs": {"audio": "song.wav"}},
+               "2": {"class_type": "LoadImage", "inputs": {"image": "face.png"}},
+               "3": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {"prompt": "x", "ref_images.ref_image_0": ["2", 0]}},
+               "4": {"class_type": "MiniMaxH3AddGuide", "inputs": {"positive": ["3", 0], "audio": ["1", 0], "frame_idx": 0}},
+               "5": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "v", "video": ["4", 0]}}}
+        info = compose.describe(api, pipeline.parse_api(api))
+        self.assertEqual((info["kind"], [s["slot"] for s in info["slots"]]), ("pictures", ["picture1"]))
+
     def test_no_workflow_missing_file_and_comfy_offline(self):
         self.assertEqual(self.flows({}).check("video_ltx")["status"], "error")
         gone = self.flows({}, {"image": "deleted.json"}).check("image")

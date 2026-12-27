@@ -463,8 +463,9 @@ def parse_generation(metadata, take_path=None, input_dir=COMFY_INPUT):
         if "Guide" in kind and "Guider" not in kind and "Crop" not in kind:
             for key in ("image", "images", "video", "audio"):
                 for source in loaders(inputs.get(key)):
+                    # the same guide node can also take a song: that is sound, never the first or last picture
                     roles.setdefault(source, []).append({
-                        "role": "frame guide", "node": nid, "node_type": kind,
+                        "role": "soundtrack guide" if key == "audio" else "frame guide", "node": nid, "node_type": kind,
                         "frame_idx": value(inputs.get("frame_idx")), "strength": value(inputs.get("strength"))})
         # a first or last frame given straight to the model (image-to-video nodes)
         for key, index in (("first_frame", 0), ("start_image", 0), ("last_frame", -1), ("end_image", -1)):
@@ -539,6 +540,8 @@ def parse_generation(metadata, take_path=None, input_dir=COMFY_INPUT):
 def guide_for(generation, position):
     """The input image guiding frame 0 (position 'first') or the final frame (position 'last')."""
     for entry in (generation or {}).get("inputs", []):
+        if Path(entry["file"]).suffix.lower() in VIDEO_SUFFIXES:
+            continue  # a clip used as a guide is not a still picture to compare with
         for role in entry["roles"]:
             if role["role"] != "frame guide" or not entry.get("exists"):
                 continue

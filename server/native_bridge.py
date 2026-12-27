@@ -42,7 +42,12 @@ class NativeBridge:
     def claim(self, client_id):
         if client_id != self.selected or not self.online():
             return None
+        # Keep long renders in Director so they can be cancelled without filling ComfyUI's queue.
+        busy_batches = {j["render_batch"] for j in self.jobs if j.get("render_batch")
+                        and j["status"] in ("client_submitting", "submission_unknown", "queued", "running", "cancelling")}
         for job in self.jobs:
+            if job.get("render_batch") in busy_batches:
+                continue
             native = job.get("native") or {}
             if job["status"] == "awaiting_client" and "output" in native and not native.get("claim"):
                 return job, {"job_id": job["id"], "client_id": client_id, "claim": secrets.token_hex(16),

@@ -369,7 +369,7 @@ def batches(items: list[tuple[str, str]], max_chars: int, max_items: int) -> lis
 
 
 # ---------------------------------------------------------------------------------------------- a project's content
-STORY_ROW = ("title", "action", "purpose", "framing", "join")
+STORY_ROW = ("title", "action", "purpose", "framing", "join", "camera_section", "camera_note")
 STORY_FINDING = ("area", "issue", "principle", "source", "suggestion", "note")
 
 

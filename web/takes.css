@@ -514,3 +514,21 @@ body.dragging .drop-new { color: var(--text); border-color: var(--approve); }
 .loop-said { display: grid; gap: 2px; }
 .loop-said pre { white-space: pre-wrap; font: inherit; margin: 0; opacity: .9; }
 .loop-text pre { white-space: pre-wrap; font: inherit; opacity: .9; max-height: 320px; overflow: auto; }
+.st-camera { margin: 12px 0; border: 1px solid var(--line2); border-radius: 9px; background: var(--panel2); }
+.st-camera summary, .st-camera-notes summary { cursor: pointer; }
+.st-camera > summary { padding: 12px; font-weight: 600; }
+.st-camera .chip { margin-left: 6px; white-space: normal; }
+.st-camera-body { padding: 0 12px 14px; }
+.st-camera-notes .st-pair { margin-top: 6px; }
+.st-camera-notes input { min-width: 0; width: 100%; }
+.st-camera-hint { margin: 6px 0; font-size: 13px; }
+.st-camera-run { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 3px 0; }
+.st-camera-run button { min-width: 70px; }
+.st-camera-scroll { overflow: auto; max-height: 48vh; margin-top: 12px; }
+.st-camera table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+.st-camera th { position: sticky; top: 0; z-index: 1; background: var(--bg); }
+.st-camera th, .st-camera td { border-bottom: 1px solid var(--line); padding: 7px; vertical-align: top; }
+.st-camera td details[open] { min-width: 210px; max-width: 380px; overflow-wrap: anywhere; }
+.st-camera td strong { display: block; margin-top: 6px; }
+.st-camera-part { background: var(--bg); font-weight: 600; }
+.st-camera-diff { color: #ffcc88; font-weight: 600; }

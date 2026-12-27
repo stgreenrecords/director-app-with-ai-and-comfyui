@@ -348,7 +348,9 @@ function playSequence() {
 
 function inputThumb(take, input) {
   const box = el("div", "in-thumb");
-  if (input.exists) {
+  if (input.exists && /\.(wav|mp3|flac|ogg|m4a|aac|opus)$/i.test(input.file)) {
+    box.append(el("div", "missing", "♪"));
+  } else if (input.exists) {
     const image = el("img");
     image.loading = "lazy";
     image.src = projectPath(`/api/takes/${take}/input/${input.index}`);
@@ -356,7 +358,7 @@ function inputThumb(take, input) {
     box.append(image);
   } else box.append(el("div", "missing", "not on disk"));
   const caption = el("span", "", input.role.replace("semantic reference ", "").replace("frame guide 0", "first frame")
-    .replace("frame guide -1", "last frame"));
+    .replace("frame guide -1", "last frame").replace("soundtrack guide 0", "soundtrack"));
   caption.title = `${input.role} · ${input.file}`;
   box.append(caption);
   return box;

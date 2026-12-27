@@ -228,6 +228,27 @@ class GenerationMetadataTests(unittest.TestCase):
         self.assertEqual(tr.guide_for(info, "last")["file"], "end.png")
         self.assertIsNone(tr.guide_for(info, "first"))  # start.png is not on disk
 
+    def test_a_song_given_to_a_guide_node_is_not_the_first_frame(self):
+        prompt = {
+            "1": {"class_type": "LoadAudio", "inputs": {"audio": "song.wav"}},
+            "2": {"class_type": "LoadImage", "inputs": {"image": "face.png"}},
+            "3": {"class_type": "LoadVideo", "inputs": {"file": "walk.mp4"}},
+            "4": {"class_type": "MiniMaxH3AddGuide", "inputs": {"frame_idx": 0, "strength": 1.0, "audio": ["1", 0]}},
+            "5": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {"ref_images.ref_image_0": ["2", 0]}},
+            "6": {"class_type": "MiniMaxH3AddGuide", "inputs": {"frame_idx": -1, "video": ["3", 0]}},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("song.wav", "walk.mp4"):
+                (Path(folder) / name).write_bytes(b"not a picture")
+            Image.new("RGB", (32, 18), (90, 90, 90)).save(Path(folder) / "face.png")
+            info = tr.parse_generation({"prompt": json.dumps(prompt)}, None, folder)
+        by_file = {entry["file"]: entry for entry in info["inputs"]}
+        self.assertTrue(by_file["song.wav"]["exists"])
+        self.assertEqual(by_file["song.wav"]["roles"][0]["role"], "soundtrack guide")
+        self.assertEqual(by_file["face.png"]["roles"][0]["role"], "semantic reference Picture 1")
+        self.assertIsNone(tr.guide_for(info, "first"))
+        self.assertIsNone(tr.guide_for(info, "last"))
+
     def test_missing_metadata_is_reported(self):
         self.assertFalse(tr.parse_generation({}, None)["found"])
         self.assertFalse(tr.parse_generation({"prompt": "{not json"}, None)["found"])

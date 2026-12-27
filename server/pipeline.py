@@ -196,7 +196,9 @@ def parse_api(api: dict, input_dir=None) -> dict:
         if "Guide" in kind and "Guider" not in kind and "Crop" not in kind:
             for key in ("image", "images", "video", "audio"):
                 for source in loaders(inputs.get(key)):
-                    roles.setdefault(source, []).append({"role": "frame guide", "node": nid, "node_type": kind,
+                    # the same guide node can also take a song: that is sound, never the first or last picture
+                    roles.setdefault(source, []).append({"role": "soundtrack guide" if key == "audio" else "frame guide",
+                                                         "node": nid, "node_type": kind,
                                                          "frame_idx": value(inputs.get("frame_idx")),
                                                          "strength": value(inputs.get("strength"))})
         # a first or last frame given straight to the model (image-to-video nodes)

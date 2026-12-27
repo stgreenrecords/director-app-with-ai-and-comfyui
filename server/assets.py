@@ -24,6 +24,19 @@ from store import _atomic_write
 from workflows import BlockedError
 
 ASPECT = {"character": "1:1", "prop": "1:1", "location": "16:9", "frame": "16:9"}
+# What a plan's one-word camera answers mean in the picture. An image model follows a described position far better
+# than the word alone: "High" by itself is ignored.
+ANGLE_WORDS = {"high": "the camera looks steeply down from high above; whatever is tallest is nearest to it and the floor "
+                       "fills the background",
+               "low": "the camera is close to the ground and tilted up",
+               "behind": "the camera is behind the main person and looks the way they are going; their back and the back of "
+                         "the head are seen",
+               "eye": "the camera is at eye level"}
+SIZE_WORDS = {"close": "The camera is close: the main action fills the frame from edge to edge, and of the place only the "
+                       "surfaces right beside it are visible.",
+              "wide": "Every figure is whole, from head to feet, with open space of the place around it.",
+              "shoulder": "The near shoulder and the back of the head are large and soft at one edge; the far face is sharp.",
+              "medium": "The people are framed from the waist up."}
 VIEW_WORDS = {"back": ("behind", "back to", "from the back"), "profile": ("profile", "orbit", "side view", "lateral")}
 
 
@@ -36,7 +49,8 @@ def recipe(kind: str, **words) -> str:
     by its number with what it supplies, camera and lens, the state, a photographer's brief, then clean exclusions.
 
     kind: sheet | view | plate | prop | frame. A word that is empty leaves its sentence out. `images` holds the
-    numbers of the reference images that show the subject; `cast` is [(name, [image numbers])] for a frame."""
+    numbers of the reference images that show the subject; `cast` is [(name, [image numbers])] for a frame, and
+    `new_camera` says that its picture of the place was taken from another position than the frame's."""
     def w(key: str) -> str:
         return re.sub(r"\s+", " ", str(words.get(key) or "")).strip()
 
@@ -105,12 +119,16 @@ def recipe(kind: str, **words) -> str:
             "No hands, no added text, no watermark.")
     cast = list(words.get("cast") or [])
     place_image = words.get("place_image")
+    new_camera = bool(place_image and words.get("new_camera"))
     first = words.get("which") == "first"
     focus = ("deep focus with near and far both sharp" if "wide" in size else
              "focus on the main subject with the background soft but readable" if not cast else
              "focus on the eyes with the background soft" if "close" in size else
              "focus on the far figure with the near shoulder soft" if "shoulder" in size else
              "focus on the people with the place behind them soft but readable")
+    camera = f"Camera: {w('size') or 'medium'} shot, {w('angle') or 'eye level'}, {lens} lens, {focus}."
+    place = (f"Image {place_image} shows this place from the camera position of this shot: keep that position, the "
+             "layout, the materials and the fittings exactly as shown.") if place_image else ""
     people = [f"People in the frame: {', '.join(name for name, _ in cast)}." if cast else "No people are in the frame."]
     for name, numbers in cast:
         if numbers:
@@ -121,14 +139,36 @@ def recipe(kind: str, **words) -> str:
     things = [f"Image {number} shows {name}: the same object, with its shape, colour, markings and any writing on it "
               "exactly as shown; ignore the plain background and the even light there."
               for name, number in words.get("props") or [] if number]
+    if new_camera:
+        # Short, and in this order: camera, action, who is who, the place last. With the action further down, or with
+        # the place described as something to keep, the model repeats the reference picture's own camera.
+        def said(table, answer, other):
+            return next((text for key, text in table.items() if re.search(rf"\b{key}\b", answer.lower())), other)
+        angle = w("angle")
+        camera = said(ANGLE_WORDS, angle, angle or ANGLE_WORDS["eye"])
+        if len(angle.split()) > 2 and camera != angle:
+            camera = f"{angle.rstrip('.')}; {camera}"            # the person described the position: keep their words
+        state = w("state") or w("summary")
+        return join(
+            f"A new photograph, {size or 'medium'} shot: {camera}.",
+            full(state), full(f"In the frame: {w('visible')}") if w("visible") else "",
+            said(SIZE_WORDS, size, SIZE_WORDS["medium"]) if cast else "",
+            *[f"{name} is the person in {named(numbers)}: the same face, hair and build." for name, numbers in cast
+              if numbers],
+            "No people are in the picture." if not cast else "", wardrobe,
+            *[f"{name} is the object in image {number}, with the same shape, colour and markings."
+              for name, number in words.get("props") or [] if number],
+            full(f"The place: {w('location')}") if w("location") else "",
+            f"Image {place_image} shows only the materials and fittings of this place; do not copy its camera position "
+            "or its framing.", light, f"Photographed {medium}, natural skin and real surfaces." if cast else
+            f"Photographed {medium}, real surfaces.",
+            "One continuous scene, no panels, no captions" + (", no writing except on the objects shown."
+                                                              if words.get("props") else ", no text."))
     return join(
         f"A still from {w('look')}: the {'first' if first else 'last'} frame of one shot, "
         f"{'the starting state before anything happens' if first else 'the settled state after the action is complete'}.",
         full(f"Place: {w('location')}") if w("location") else "",
-        f"Image {place_image} shows this place: keep its layout, materials and fittings exactly as shown."
-        if place_image else "",
-        *people, wardrobe, *things,
-        f"Camera: {w('size') or 'medium'} shot, {w('angle') or 'eye level'}, {lens} lens, {focus}.",
+        place, *people, wardrobe, *things, camera,
         full(f"The state to show: {w('state')}") if w("state") else "",
         join(full(f"The shot this frame belongs to: {w('summary')}"),
              "Show only this one still state and nothing from the middle of the action.") if w("summary") else "",
@@ -287,7 +327,8 @@ class AssetStudio:
             based = f"{label}, the place shown in the reference image{'s' if len(views) > 1 else ''}" if views else label
             location_need = need(
                 "location", key, slug.lower(), f"{label} · view for this shot",
-                "The camera position of this shot. Choose an existing view if one already fits.",
+                "The camera position of this shot. A view made here gives the frame its camera; another view you "
+                "choose shows only what the place looks like.",
                 recipe("plate", look=self.look, where=based, place=place.get("text"), images=shown, vehicles=True,
                        size=a("size") or "medium", angle=a("angle") or "eye level", visible=a("visible"), light=look,
                        texture=a("texture")), views)
@@ -308,22 +349,38 @@ class AssetStudio:
         # an approved object the plan names goes into the frame's references too: it "must look identical in other
         # shots", and the frame is where it is first seen in this one
         objects = [(n["title"], n["token"]) for n in needs if n["kind"] == "prop" and n["status"] == "ready" and n["token"]]
-        base_refs = list(dict.fromkeys(([place_ref] if place_ref else []) + people_refs
-                                       + [token for _, token in objects]))[:MAX_IMAGE_REFERENCES]
-        number = {token: index + 1 for index, token in enumerate(base_refs)}   # the order the image model sees
-        scene = {"look": self.look, "location": a("location"), "place_image": number.get(place_ref),
-                 "cast": [(name, sorted({number[t] for t in shows.get(name, []) if t in number})) for name in people],
-                 "props": [(name, number.get(token)) for name, token in objects],
-                 "wardrobe": wardrobe, "size": a("size"), "angle": a("angle"), "summary": a("summary"), "light": look,
-                 "texture": a("texture")}
+        # An edit model treats image 1 as the picture to change and keeps its camera. So the place comes first only
+        # when its view was made from this shot's camera; any other view goes last and shows only the place.
+        own_view = bool(place_ref) and location_need["chosen"] == location_need["id"]
+
+        def scene(variant: str) -> tuple[list[str], dict]:
+            mine = state.get(f"frame:{slug}:{variant}") or {}
+            # a prompt saved before this rule calls the place image 1, so its references keep that order
+            place_first = own_view or bool(mine.get("prompt") and not mine.get("camera_order"))
+            subjects = people_refs + [token for _, token in objects]
+            if place_first or not place_ref:
+                ordered = ([place_ref] if place_ref else []) + subjects
+            else:
+                ordered = list(dict.fromkeys(subjects))[:MAX_IMAGE_REFERENCES - 1] + [place_ref]
+            refs = list(dict.fromkeys(ordered))[:MAX_IMAGE_REFERENCES]
+            number = {token: index + 1 for index, token in enumerate(refs)}   # the order the image model sees
+            return refs, {
+                "look": self.look, "location": a("location"), "place_image": number.get(place_ref),
+                "new_camera": not place_first,
+                "cast": [(name, sorted({number[t] for t in shows.get(name, []) if t in number})) for name in people],
+                "props": [(name, number.get(token)) for name, token in objects],
+                "wardrobe": wardrobe, "size": a("size"), "angle": a("angle"), "visible": a("visible"),
+                "summary": a("summary"), "light": look,
+                "texture": a("texture")}
         optional = plan.get("model") == "MiniMax"
         reason = "Reference-picture models do not need it, but it helps continuity." if optional else \
             "LTX runs from this frame."
+        refs, words = scene("first")
         need("frame", slug, "first", "First frame", reason,
-             recipe("frame", which="first", state=f"{a('positions')} {a('facing')}", **scene),
-             base_refs, optional, waits)
+             recipe("frame", which="first", state=f"{a('positions')} {a('facing')}", **words), refs, optional, waits)
+        refs, words = scene("last")
         need("frame", slug, "last", "Last frame", reason.replace("from", "to"),
-             recipe("frame", which="last", state=a("end_state"), **scene), base_refs, optional, waits)
+             recipe("frame", which="last", state=a("end_state"), **words), refs, optional, waits)
         for item in needs:
             if item["kind"] == "frame":
                 item["handoff"] = self._handoff(shot_id, item["variant"])
@@ -377,7 +434,10 @@ class AssetStudio:
     def set_prompt(self, shot_id: str, need_id: str, prompt):
         state = self._state(shot_id)
         entry = state.setdefault(need_id, {})
-        entry["prompt"] = (prompt or "").strip() or None
+        text = (prompt or "").strip() or None
+        # an older saved prompt numbers the place as image 1; editing it does not change what its numbers mean
+        entry["camera_order"] = bool(text and (entry.get("camera_order") or not entry.get("prompt")))
+        entry["prompt"] = text
         self._save_state(shot_id, state)
 
     def reference_tokens(self, refs, suggested: list[str]) -> list[str]:
@@ -538,6 +598,9 @@ class AssetStudio:
             "- Refer to the attached reference images as image 1, image 2, in the order given, and say what each one "
             "supplies (the person's identity, the place, an object). Keep every referenced person, place and object "
             "exactly as shown in them.",
+            "- Image 1 also sets the camera when the model edits pictures. Keep the camera position of a place reference "
+            "only when the current prompt says it was taken from this shot's camera position; otherwise it shows what the "
+            "place looks like, and the camera comes from the shot plan.",
             "- A character or object reference is one subject on a plain neutral background with even light, so it can "
             "be reused in any shot. A location view is empty: no people and no vehicles unless the plan says they belong "
             "to the place. A first or last frame shows the exact starting or ending state of the shot and nothing "

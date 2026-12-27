@@ -24,6 +24,21 @@ ROUND = {"verdict": "It works if the opponent is clearer.", "strengths": ["A cle
 
 
 class StoryTests(unittest.TestCase):
+    def test_directors_camera_notes_follow_the_shot(self):
+        self.install_skills()
+        data = self.story.save({"idea": "She watches.", "script": "A first look.", "mode": "own",
+                                "shots": [{"title": "Look", "camera_section": "Verse", "camera_note": "Repeat the angle."}]})
+        row = data["shots"][0]
+        self.story.save({"shots": [{"id": row["id"], "framing": "Side view"}]})
+        request = self.story.challenge_request("split")
+        self.assertIn("Repeat the angle.", request)
+        self.assertIn("Section starting at shot 1: Verse", request)
+        self.assertIn("Review cinematography", request)
+        self.assertIn("Review cinematography", self.story.proposal_request("split", ""))
+        self.assertIn("Repeat the angle.", self.story.render(self.story.load()))
+        data = self.story.save({"shots": [{"id": row["id"], "camera_note": ""}]})
+        self.assertFalse(data["shots"][0].get("camera_note"))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

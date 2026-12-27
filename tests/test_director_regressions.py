@@ -443,6 +443,22 @@ class DirectorRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(director.jobs.data[1]["status"], "awaiting_client")
         self.assertIn("error", response.json()["jobs"][1])
 
+    async def test_render_batch_waits_for_previous_window_without_blocking_other_jobs(self):
+        director = self.main.DIRECTOR
+        director.bridge.heartbeat("frontend", False)
+        first = {"id": "first", "render_batch": "batch", "status": "running"}
+        second = {"id": "second", "render_batch": "batch", "status": "awaiting_client"}
+        other = {"id": "other", "status": "awaiting_client"}
+        for job in (second, other):
+            director.bridge.prepare(job, {}, None)
+        await director.stage_jobs([first, second, other])
+        self.assertEqual((await director.claim_native_job("frontend"))["job_id"], "other")
+        for status in ("client_submitting", "submission_unknown", "queued", "running", "cancelling"):
+            first["status"] = status
+            self.assertIsNone(await director.claim_native_job("frontend"))
+        first["status"] = "done"
+        self.assertEqual((await director.claim_native_job("frontend"))["job_id"], "second")
+
     async def test_native_claim_survives_reload_and_reconciles_using_comfy_history(self):
         original = self.main.DIRECTOR
         original.bridge.heartbeat("first-tab", False)

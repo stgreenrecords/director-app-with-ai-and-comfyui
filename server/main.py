@@ -51,6 +51,7 @@ from projects import FIRST_PROJECT, Projects, owner as job_owner  # noqa: E402
 import language as language_module  # noqa: E402
 import onboarding as onboarding_module  # noqa: E402
 import story as story_module  # noqa: E402
+import cinematography  # noqa: E402
 import soundtrack  # noqa: E402
 from story import StoryBoard  # noqa: E402
 from drafts import Drafts  # noqa: E402
@@ -992,6 +993,11 @@ async def script_action(action: str, body: dict = Body(...)):
 @app.get("/api/story")
 async def story_get():
     return STORY.load()
+
+
+@app.get("/api/story/cinematography")
+def story_cinematography():
+    return cinematography.project_review(workspace(), list(DIRECTOR.jobs.data))
 
 
 @app.post("/api/story")

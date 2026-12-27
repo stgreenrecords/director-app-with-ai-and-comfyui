@@ -23,12 +23,13 @@ LIMIT = 80_000
 # references/extra.md. The two plan uses are the two reviewers of a shot plan.
 USES = {
     "story": ["horror-direction:horror-setup", "suspense-direction", "visual-language"],
-    "split": ["horror-direction:horror-setup", "suspense-direction", "visual-language", "assistant-director"],
+    "split": ["blocking-and-camera:camera-coverage", "visual-language", "assistant-director",
+              "horror-direction:horror-setup", "suspense-direction"],
     "plan-main": ["blocking-and-camera:camera-coverage", "directing-performance", "voice-direction",
                   "cinematic-lighting"],
     "plan-edge": ["script-supervision", "production-design", "effects-previsualization", "creature-design",
                   "suspense-direction", "visual-language"],
-    "video": ["directing-performance", "voice-direction", "blocking-and-camera", "cinematic-lighting"],
+    "video": ["directing-performance", "voice-direction", "blocking-and-camera", "cinematic-lighting", "visual-language"],
     "image": ["cinematic-lighting", "production-design", "creature-design"],
 }
 PLAN = {"main": "plan-main", "edge": "plan-edge"}   # the two reviewers of a shot plan
