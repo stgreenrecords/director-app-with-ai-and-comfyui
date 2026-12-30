@@ -139,10 +139,10 @@ A trailer is the story's **pitch on screen**. It follows the story in order thro
 | 90-97% | **The question** | The lead before the final choice; the choice is not shown | Before the showdown |
 | 97-100% | **Button and title** | A last image or sound that inverts or answers the hook, then the title | Final image |
 
-Checks for a trailer:
+The table is one example. Use the trailer skills for the current cut. Test these choices against the brief.
 
-- **Premise by 30%.** A viewer who stops there can say what the film is.
-- **One point of view.** The trailer follows the lead; cutaways are to what threatens them.
+- **Opening.** Identify what the audience understands early and which question keeps them watching.
+- **Point of view.** Each shift of perspective should change how the audience reads the central tension.
 - **No ending.** The central question is raised and left open. Spoilers of the last reveal are a director's decision; flag them, do not decide.
 - **Each escalation beat is a reveal.** Action with no new information is one beat however many shots it has (Snyder "turn, turn, turn"; Truby on repeated beats).
 - **Order of memory fragments.** Backstory glimpses are reveals: logical order, rising, never an explanation dump (Truby on the ghost).
@@ -151,4 +151,4 @@ Checks for a trailer:
 - **Music, cards and narration are in the split.** They run across shots, so each has a line of its own: where a piece of music starts, what a card says, what a narrator says (see [cutting a trailer](trailer-cut.md), TC5 and TC16 to TC18).
 - **Pacing chart.** Mark each shot 1-10 for intensity along the timeline (Field's "whammo" chart). Look for flat stretches and for peaks with no breath between them.
 
-A **teaser** (15-45 seconds) is the hook image, the break and the button: one question, one image, title.
+A **teaser** can hold on one question in a single image. A break, a closing beat and a title are options when the brief supports them.

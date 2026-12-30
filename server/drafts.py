@@ -8,6 +8,16 @@ from pathlib import Path
 
 from assistant import MODEL_OPTIONS, PROVIDERS
 from story import PROPOSAL_SCHEMAS
+from trailer import SCRIPT_HEADER
+
+
+def script_schema(original):
+    base = PROPOSAL_SCHEMAS["script"]
+    if not original.startswith(SCRIPT_HEADER):
+        return base
+    return {**base, "required": [*base["required"], "trailer_outline"],
+            "properties": {**base["properties"], "trailer_outline": {"type": "string"}}}
+
 
 CODEX_REVIEW_MODELS = tuple(model for model in MODEL_OPTIONS["codex"] if model.endswith("-astra"))
 REVIEWERS = {
@@ -27,6 +37,10 @@ class Drafts:
                 CREATE TABLE IF NOT EXISTS story_requests (
                     id INTEGER PRIMARY KEY, created TEXT NOT NULL, kind TEXT NOT NULL, provider TEXT NOT NULL,
                     model TEXT, effort TEXT, brief TEXT NOT NULL, answer TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS reading_job (
+                    slot INTEGER PRIMARY KEY CHECK(slot=1), state TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS reading_steps (
+                    job TEXT, signature TEXT, request INTEGER, PRIMARY KEY(job,signature));
                 CREATE TABLE IF NOT EXISTS versions (
                     id INTEGER PRIMARY KEY, parent INTEGER, original TEXT NOT NULL, created TEXT NOT NULL,
                     provider TEXT NOT NULL, model TEXT, effort TEXT, answer TEXT NOT NULL,
@@ -47,13 +61,15 @@ class Drafts:
         with self.connect() as db:
             return dict(db.execute("SELECT name,value FROM fields WHERE value IS NOT NULL"))
 
-    def remember_story_request(self, kind, brief, result):
+    def remember_story_request(self, kind, brief, result, checkpoint=None):
         """Retain the questions and input even when a later challenge supersedes open findings."""
         with self.connect() as db:
-            db.execute("""INSERT INTO story_requests (created,kind,provider,model,effort,brief,answer)
+            saved = db.execute("""INSERT INTO story_requests (created,kind,provider,model,effort,brief,answer)
                           VALUES (?,?,?,?,?,?,?)""",
                        (datetime.now().isoformat(timespec="seconds"), kind, result["provider"], result.get("model"),
                         result.get("effort"), brief, json.dumps(result["data"], ensure_ascii=False)))
+            if checkpoint:
+                db.execute("INSERT INTO reading_steps VALUES (?,?,?)", (*checkpoint, saved.lastrowid))
 
     def export_snapshot(self):
         with self.connect() as db:
@@ -159,6 +175,13 @@ class Drafts:
                         raise ValueError("Your script changed. Reload it before reviewing.")
                     if current["script"] != parent["answer"]["script"]:
                         edited = current["script"]
+                    if original.startswith(SCRIPT_HEADER):
+                        outline = current.get("trailer_outline", "")
+                        if body.get("trailer_outline", "") != outline:
+                            raise ValueError("Your trailer outline changed. Reload it before reviewing.")
+                        if outline != parent["answer"].get("trailer_outline", ""):
+                            edited = current["script"] + "\n\n## Working trailer outline (private)\n" + (
+                                outline or "The director cleared the outline. Derive a new one from the script.")
                 elif not parent["selected"]:
                     raise ValueError("The selected draft has changed. Reopen the version to review.")
                 provider = "claude" if parent["provider"] == "codex" else "codex"
@@ -176,7 +199,8 @@ class Drafts:
                 request = original = board.proposal_request("script", str(body.get("instruction") or ""))
 
             self.busy = {"provider": provider, "model": profile["model"], "effort": profile["reasoning_effort"]}
-            result = await asyncio.to_thread(assistant.run, provider, request, [], PROPOSAL_SCHEMAS["script"],
+            schema = script_schema(original)
+            result = await asyncio.to_thread(assistant.run, provider, request, [], schema,
                                              900, profile=profile)
             answer = result["data"]
             if (not isinstance(answer, dict) or not isinstance(answer.get("script"), str)
@@ -184,7 +208,12 @@ class Drafts:
                     or any(not isinstance(answer.get(k), list) or not all(isinstance(s, str) for s in answer[k])
                            for k in ("notes", "questions"))):
                 raise ValueError("The assistant returned an invalid script. Your previous version is unchanged.")
-            answer = {key: answer[key] for key in ("script", "notes", "questions")}
+            if "trailer_outline" in schema["required"]:
+                outline = answer.get("trailer_outline")
+                if not isinstance(outline, str) or not outline.strip() or len(outline) > 60_000:
+                    raise ValueError("The assistant returned an invalid trailer outline. The previous draft is unchanged.")
+                answer["trailer_outline"] = outline.strip()
+            answer = {key: answer[key] for key in schema["required"]}
             number = self._append(provider, result["model"], result["effort"], original, answer,
                                   parent and parent["id"], edited)
             return {"kind": "script", **answer, "provider": PROVIDERS[provider], "version": number,

@@ -11,6 +11,8 @@ The books split a script into **scenes**. For generated video the unit is the **
 
 ## From script to shots: the paragraph method (Trottier)
 
+For trailers and teasers use the paragraph method to identify cues. Follow the trailer skills for where to cut. A paragraph may span several shots and a single view can carry several cues.
+
 Trottier's rule for script text is one paragraph per beat of action or per image, one or two lines each, never more than four. A script written that way splits almost by itself: **one paragraph, one shot.**
 
 1. **Count the images before writing.** Two images are two paragraphs, and two shots. Plan a moment as a numbered list of what is seen: 1 the train against the skyline; 2 the crowd inside; 3 the woman and what she does; 4 the man looking at her.
@@ -59,7 +61,7 @@ Work in this order (Truby's scene weave, Snyder's board, Field's cards):
 ## Counts and lengths
 
 - Feature: 40 to 70 scenes (Truby); 40 cards across four equal rows (Snyder); 30 to 100 steps depending on genre (Trottier).
-- **Adaptation for generated shots:** one main action per shot; about 2 to 8 seconds each. A 90-second trailer usually lands at 18 to 30 shots, a 2-minute short at 20 to 35. Far fewer means shots are overloaded; far more means beats are being repeated.
+- **Adaptation for generated shots.** Plan one main action per source take. For trailers and teasers choose a separate screen duration for each edit, including short inserts. A take can extend well beyond the cut. For other formats a take of roughly two to eight seconds is a starting point.
 - Shots shorten as tension rises and lengthen at the one or two moments that must be felt (Trottier: lengthen only at peaks).
 - Lengths must add up to the target. If the total is over, cut repeats before trimming everything evenly.
 
@@ -78,7 +80,7 @@ Work in this order (Truby's scene weave, Snyder's board, Field's cards):
 
 Whole piece:
 - Every beat of the chosen model has at least one shot, at about its share of the running time.
-- The premise is clear by the end of the first quarter (for a trailer, by 30%).
+- The premise is clear by the end of the first quarter. For trailers and teasers check what the opening makes the viewer want to discover and whether a later cue earns the delay.
 - Opening and final shots are opposites or answer each other.
 - Intensity rises; reveals rise and come faster; after the middle the pace does not level off.
 - Each story line builds when read alone and none disappears for long.

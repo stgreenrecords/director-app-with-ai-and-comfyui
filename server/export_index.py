@@ -41,6 +41,8 @@ def render_index(export, totals):
     if story["idea"] != export.initial:
         out.append(f'<details><summary>Current idea</summary><pre>{text(story["idea"])}</pre></details>')
     out.append(f'<details><summary>Working script</summary><pre>{text(story["script"])}</pre></details>')
+    if story.get("trailer_outline"):
+        out.append(f'<details><summary>Trailer outline</summary><pre>{text(story["trailer_outline"])}</pre></details>')
     out.append('<h2 id="scripts">Script history</h2>')
     for v in reversed(export.versions):
         root = f'story/versions/v{v["id"]:03d}'
@@ -48,6 +50,8 @@ def render_index(export, totals):
         out.append(f'<details><summary>v{v["id"]}{origin} · {text(v["provider"])} · {text(v["model"])} · '
                    f'{text(v["effort"])} · {text(v["created"])}</summary><pre>{text(v["answer"]["script"])}</pre>'
                    f'<a href="{root}/brief.md">Original brief</a> · <a href="{root}/version.json">Version data</a>')
+        if v["answer"].get("trailer_outline"):
+            out.append(f'<h4>Trailer outline</h4><pre>{text(v["answer"]["trailer_outline"])}</pre>')
         if v["parent"] and any(parent["id"] == v["parent"] for parent in export.versions):
             out.append(f' · <a href="{root}/reconstructed-review-request.md">Reconstructed review request</a>')
         for item in v["answer"].get("notes", []) + v["answer"].get("questions", []):

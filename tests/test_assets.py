@@ -122,6 +122,23 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(len(thumbnails), 10)
         self.assertEqual(self.studio.library_target("character", "Tom", "new", refs=[])["refs"], [])
 
+    def test_partial_reference_roles_follow_tokens_in_the_prompt_only(self):
+        for name in ("face", "clasp", "sleeve", "jacket"):
+            picture(self.root / "in" / f"{name}.png", (50, 80, 120))
+        roles = {"input:face.png": "identity", "input:clasp.png": "accessory",
+                 "input:sleeve.png": "fabric", "input:jacket.png": "costume"}
+        refs = list(reversed(roles))
+        images, captions = self.studio.write_material(refs, roles)
+        self.assertEqual(images, self.studio.write_material(refs)[0])
+        request = self.studio.write_request("Last frame", "frame", "", "Over the shoulder.", captions, "", "")
+        for i, token in enumerate(refs, 1):
+            caption = next(line for line in request.splitlines() if line.startswith(f"- image {i}:"))
+            self.assertIn(token.split(":")[1], caption)
+            self.assertIn(assets.REFERENCE_ROLES[roles[token]], caption)
+        for bad in (["costume"], {"input:missing.png": "fabric"}, {refs[0]: "invent"}, {refs[0]: []}):
+            with self.assertRaises(BlockedError):
+                self.studio.write_material(refs, bad)
+
     def test_the_chosen_image_model_and_the_references_decide_the_workflow(self):
         picture(self.root / "in" / "road.png", (90, 120, 90))
         self.studio.pipeline = Mock()

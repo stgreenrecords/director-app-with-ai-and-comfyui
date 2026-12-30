@@ -28,9 +28,9 @@ USES = {
     "plan-main": ["blocking-and-camera:camera-coverage", "directing-performance", "voice-direction",
                   "cinematic-lighting"],
     "plan-edge": ["script-supervision", "production-design", "effects-previsualization", "creature-design",
-                  "suspense-direction", "visual-language"],
+                  "suspense-direction", "visual-language", "costume-design"],
     "video": ["directing-performance", "voice-direction", "blocking-and-camera", "cinematic-lighting", "visual-language"],
-    "image": ["cinematic-lighting", "production-design", "creature-design"],
+    "image": ["cinematic-lighting", "production-design", "creature-design", "costume-design"],
 }
 PLAN = {"main": "plan-main", "edge": "plan-edge"}   # the two reviewers of a shot plan
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -67,11 +67,15 @@ def chosen(use: str, configured=None) -> list[str]:
     return [item for item in (listed if isinstance(listed, list) else USES.get(use, [])) if isinstance(item, str)]
 
 
-def load(project_root, use: str, configured=None, limit: int = LIMIT) -> list[dict]:
+def load(project_root, use: str, configured=None, limit: int = LIMIT, *, asset_kind=None) -> list[dict]:
     """The cards sent with one kind of request, in order: [{"file", "text", "helper", "about"}]."""
     entries, seen, used = [], set(), 0
     for item in chosen(use, configured):
         name, _, extras = item.partition(":")
+        # Empty location plates have no wardrobe. An explicit project list still takes precedence.
+        if (use == "image" and asset_kind == "location" and name == "costume-design"
+                and not (isinstance(configured, dict) and isinstance(configured.get(use), list))):
+            continue
         if not NAME.fullmatch(name):
             continue
         home = _home(project_root, name)

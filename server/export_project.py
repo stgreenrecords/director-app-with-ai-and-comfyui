@@ -232,10 +232,13 @@ class ProjectExport:
         self.json("story/story.json", story)
         self.text("story/story.md", self.ws.story.render(story))
         self.text("story/script.md", story["script"])
+        if story.get("trailer_outline"):
+            self.text("story/trailer-outline.md", story["trailer_outline"])
         self.text("story/idea.md", story["idea"])
         self.json("story/form-drafts.json", self.fields)
         self.json("story/shot-questions.json", self.bank)
-        self.json("story/reviews.json", {k: story[k] for k in ("answers", "findings", "rounds", "joins", "curve")})
+        self.json("story/reviews.json", {k: story[k] for k in
+                  ("answers", "findings", "rounds", "joins", "curve", "reading_history") if k in story})
         lines = ["# Questions and decisions", ""]
         for item in story["answers"]:
             lines += [f"## {item.get('stage', 'idea')} · {item['q']}", "", item["a"] or "_Unanswered_", ""]
@@ -250,6 +253,8 @@ class ProjectExport:
             root = f"story/versions/v{version['id']:03d}"
             self.json(root + "/version.json", version)
             self.text(root + "/script.md", version["answer"]["script"])
+            if version["answer"].get("trailer_outline"):
+                self.text(root + "/trailer-outline.md", version["answer"]["trailer_outline"])
             self.text(root + "/brief.md", version["original"])
             if parent := versions.get(version["parent"]):
                 request = self.ws.drafts.review_request(version["original"], parent["answer"], version["reviewed_text"])

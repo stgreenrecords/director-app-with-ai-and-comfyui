@@ -38,6 +38,8 @@ from config import APP_DIR, load_config  # noqa: E402
 from converter import ConverterError  # noqa: E402
 from director import Director  # noqa: E402
 import helpers  # noqa: E402
+import usage_log  # noqa: E402
+import quality  # noqa: E402
 import prompting  # noqa: E402
 from assistant import PROVIDERS, Assistant, AssistantError  # noqa: E402
 from images import ImageShelf  # noqa: E402
@@ -55,6 +57,7 @@ import cinematography  # noqa: E402
 import soundtrack  # noqa: E402
 from story import StoryBoard  # noqa: E402
 from drafts import Drafts  # noqa: E402
+from reading_job import ReadingJob  # noqa: E402
 from export_project import build_export  # noqa: E402
 import takes as takes_module  # noqa: E402
 from takes import TakeInbox  # noqa: E402
@@ -116,6 +119,7 @@ class Workspace:
         self.studio.pipeline = self.pipeline
         self.story = StoryBoard(cfg, self.inbox)
         self.drafts = Drafts(data / "drafts.sqlite3")
+        self.reading_job = ReadingJob(self.drafts)
         self.export_lock = asyncio.Lock()
         self.downloads = {}
         self.setups = ShotSetups(self.plans)
@@ -225,7 +229,11 @@ async def project_scope(request: Request, call_next):
                             status_code=404)
     token = _REQUEST_PROJECT.set(current)
     try:
-        return await call_next(request)
+        route = next((r for r in request.app.routes if getattr(r, "path_regex", None)
+                      and request.method in (getattr(r, "methods", None) or {request.method})
+                      and r.path_regex.fullmatch(path)), None)
+        with usage_log.scope(current.project["id"], getattr(route, "name", "other")):
+            return await call_next(request)
     finally:
         _REQUEST_PROJECT.reset(token)
 
@@ -986,7 +994,8 @@ async def script_action(action: str, body: dict = Body(...)):
             version = current.drafts.version(number)
             if current.drafts.busy or not version["selected"]:
                 raise ValueError("Reopen the saved draft before applying it.")
-            current.story.use_script(number, version["answer"]["script"], body.get("expected"))
+            current.story.use_script(number, version["answer"]["script"], body.get("expected"),
+                                     version["answer"].get("trailer_outline", ""), body.get("expected_outline", ""))
             return current.drafts.select(None)
         _err(ValueError("Unknown script action."), 404)
     except (ValueError, FileNotFoundError, AssistantError) as e:
@@ -1005,7 +1014,29 @@ def story_cinematography():
 
 @app.post("/api/story")
 async def story_save(body: dict = Body(...)):
-    return STORY.save(body)
+    try:
+        return STORY.save(body)
+    except ValueError as e:
+        _err(e, 409)
+
+
+@app.get("/api/assistant/usage")
+async def assistant_usage():
+    project = workspace().project["id"]
+    return {key: usage_log.summary(CFG["data_dir"], project, key) for key in ("stage", "run", "total")}
+
+
+@app.get("/api/story/deep")
+async def deep_status():
+    return workspace().reading_job.status()
+
+
+@app.post("/api/story/deep")
+async def deep_control(body: dict = Body(...)):
+    try:
+        return workspace().reading_job.control(body.get("action"), body.get("id"))
+    except ValueError as e:
+        _err(e, 409)
 
 
 @app.post("/api/story/challenge")
@@ -1016,20 +1047,27 @@ async def story_challenge(body: dict = Body(...)):
     if provider not in PROVIDERS:
         _err(ValueError("Choose Codex or Claude Code"))
     current = workspace()
+    run_id = usage_log.new_run()
+    def run(kind, request, schema):
+        with usage_log.scope(current.project["id"], kind, run_id):
+            result = ASSISTANT.run(provider, request, [], schema, 900, **options)
+        current.drafts.remember_story_request(kind, request, result)
+        return {**result, "provider": PROVIDERS.get(result["provider"], result["provider"])}
+
     try:
-        request, revision = current.story.challenge_snapshot(stage)
-    except (ValueError, FileNotFoundError) as e:
-        _err(e, 409)
-    try:
-        schema = {"split": story_module.SPLIT_CHALLENGE_SCHEMA, "review": story_module.REVIEW_SCHEMA}.get(
-            stage, story_module.CHALLENGE_SCHEMA)
-        result = await asyncio.to_thread(ASSISTANT.run, provider, request, [], schema, 900)
-        current.drafts.remember_story_request(stage, request, result)
-    except AssistantError as e:
-        _err(e, 409)
-    try:
-        return current.story.add_round(stage, result["data"], PROVIDERS.get(result["provider"], result["provider"]), revision)
-    except ValueError as e:
+        if stage == "deep":
+            return await asyncio.to_thread(current.reading_job.execute, current.story, current.project["id"],
+                                           ASSISTANT, provider, body)
+        snapshot = current.story.challenge_story()
+        options = {"profile": ASSISTANT.settings(provider)} if stage in ("review", "readings") else {}
+        if stage == "readings":
+            record, revision = await asyncio.to_thread(
+                current.story.run_readings, run, body.get("stops"), body.get("repeat") is True, snapshot)
+            return current.story.save_readings(record, revision)
+        data, name, revision = await asyncio.to_thread(
+            current.story.run_challenge, stage, run, body.get("stops"), snapshot)
+        return current.story.add_round(stage, data, name, revision)
+    except (ValueError, FileNotFoundError, AssistantError) as e:
         _err(e, 409)
 
 
@@ -1055,13 +1093,15 @@ async def story_propose(body: dict = Body(...)):
             current = workspace()
             return await current.drafts.generate(current.story, ASSISTANT, body)
         current = workspace()
-        request = current.story.proposal_request(kind, str(body.get("instruction") or ""))
+        profile = ASSISTANT.settings(provider)
+        run_id = usage_log.new_run()
+        def run(stage, request, schema):
+            with usage_log.scope(current.project["id"], stage, run_id):
+                result = ASSISTANT.run(provider, request, [], schema, 1800 if stage == "split" else 900, profile=profile)
+            current.drafts.remember_story_request(stage, request, result)
+            return result
+        result = await asyncio.to_thread(current.story.run_proposal, kind, str(body.get("instruction") or ""), run)
     except (ValueError, FileNotFoundError, AssistantError) as e:
-        _err(e, 409)
-    try:
-        result = await asyncio.to_thread(ASSISTANT.run, provider, request, [], story_module.PROPOSAL_SCHEMAS[kind], 900)
-        current.drafts.remember_story_request(kind, request, result)
-    except AssistantError as e:
         _err(e, 409)
     return {"kind": kind, "provider": PROVIDERS.get(result["provider"], result["provider"]), **result["data"]}
 
@@ -1171,13 +1211,19 @@ async def assets_write(body: dict = Body(...)):
                                          body.get("refs"))
             refs = need["refs"]
             plan_text = ""
-        files, captions = await asyncio.to_thread(STUDIO.write_material, refs)
+        files, captions = await asyncio.to_thread(STUDIO.write_material, refs, body.get("reference_roles"))
     except KeyError as e:
         _gone(e)
     except (BlockedError, FileNotFoundError) as e:
         _err(e, 409)
-    guidance, cards = _image_guidance(body.get("engine")), _craft_cards("image")
-    request = STUDIO.write_request(need["title"], need["kind"], need["why"], str(body.get("current") or need["prompt"]),
+    guidance, cards = _image_guidance(body.get("engine")), _craft_cards("image", asset_kind=need["kind"])
+    current = body.get("current") or need["prompt"]
+    # The generic library view recipe treats every image as a picture of the same person.
+    # With partial references, start from the user's brief unless they supplied or saved their own prompt.
+    if (not body.get("shot_id") and need["kind"] == "character" and body.get("reference_roles")
+            and current == need["default_prompt"]):
+        current = body.get("description") or need["title"]
+    request = STUDIO.write_request(need["title"], need["kind"], need["why"], str(current),
                                    captions, plan_text, str(body.get("instruction") or ""), guidance, cards)
     try:
         result = await asyncio.to_thread(ASSISTANT.run, provider, request, files, prompting.PROMPT_SCHEMA)
@@ -1412,6 +1458,25 @@ async def shot_loop(shot_id: str):
         _gone(e)
 
 
+@app.post("/api/sequence/{shot_id}/requirements")
+async def shot_requirements(shot_id: str, body: dict = Body(...)):
+    current = workspace()
+    def material():
+        return quality.suggestion_request(current.story.camera_rows(), shot_id, current.plans.load(shot_id),
+                                          current.setups.load(shot_id) or {})
+    try:
+        request, schema, sources = material()
+        answer = await asyncio.to_thread(ASSISTANT.run, body.get("provider"), request, [], schema)
+        if request != material()[0]:
+            raise ValueError("The shot changed. Request new suggestions.")
+        prompt = (current.setups.load(shot_id) or {}).get("prompt") or ""
+        return {"items": quality.suggestions(answer["data"], sources, prompt)}
+    except KeyError as e:
+        _gone(e)
+    except (ValueError, AssistantError) as e:
+        _err(e, 409)
+
+
 def _loop_options(body: dict) -> tuple:
     if body.get("provider") not in PROVIDERS:
         _err(ValueError("Choose Codex or Claude Code"))
@@ -1437,7 +1502,7 @@ async def shot_loop_action(shot_id: str, body: dict = Body(...)):
     action = body.get("action")
     try:
         if action == "start":
-            await loops.start(shot_id, *_loop_options(body))
+            await loops.start(shot_id, *_loop_options(body), required=body.get("required"))
         elif action == "stop":
             await loops.stop(shot_id)
         elif action == "adopt":
@@ -1563,10 +1628,10 @@ def _guidance(family: str) -> list[dict]:
                                    shared_root=APP_DIR)
 
 
-def _craft_cards(use: str) -> list[dict]:
+def _craft_cards(use: str, *, asset_kind=None) -> list[dict]:
     """The craft helper cards that go with a prompt request (see helpers.py): video | image."""
     cfg = workspace().cfg
-    return helpers.load(cfg["project_root"], use, cfg.get("craft_helpers"))
+    return helpers.load(cfg["project_root"], use, cfg.get("craft_helpers"), asset_kind=asset_kind)
 
 
 def _image_guidance(engine=None) -> list[dict]:
@@ -1827,6 +1892,21 @@ async def images(source: str = "output"):
         return {"sources": SHELF.sources(), "images": SHELF.list(source)}
     except KeyError as e:
         _err(e, 404)
+
+
+@app.post("/api/images/inspect")
+async def inspect_images(body: dict = Body(...)):
+    import frame_pair
+    tokens = body.get("tokens")
+    if not isinstance(tokens, list) or not 1 <= len(tokens) <= 2 or not all(isinstance(t, str) for t in tokens):
+        _err(ValueError("Choose one image or two ordered endpoint images."), 422)
+    try:
+        paths = [workspace().shelf.path(t) for t in tokens]
+        return await asyncio.to_thread(frame_pair.review, paths, body.get("rect"), body.get("comparable") is True)
+    except KeyError as e:
+        _err(e, 404)
+    except (ValueError, OSError) as e:
+        _err(e, 422)
 
 
 @app.get("/api/images/thumb")

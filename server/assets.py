@@ -24,6 +24,12 @@ from store import _atomic_write
 from workflows import BlockedError
 
 ASPECT = {"character": "1:1", "prop": "1:1", "location": "16:9", "frame": "16:9"}
+REFERENCE_ROLES = {
+    "identity": "Use only the person's identity and build. Ignore the outfit.",
+    "costume": "Use only the requested garment, its construction, fit and layering.",
+    "fabric": "Use only the material, weave or pattern on the requested area at the wearer's scale.",
+    "accessory": "Use only the requested accessory, its shape, finish and attachment.",
+}
 # What a plan's one-word camera answers mean in the picture. An image model follows a described position far better
 # than the word alone: "High" by itself is ignored.
 ANGLE_WORDS = {"high": "the camera looks steeply down from high above; whatever is tallest is nearest to it and the floor "
@@ -597,8 +603,7 @@ class AssetStudio:
             "Rules:",
             "- Describe only what is visible: subject, pose or view, framing, background, light, colour, texture.",
             "- Refer to the attached reference images as image 1, image 2, in the order given, and say what each one "
-            "supplies (the person's identity, the place, an object). Keep every referenced person, place and object "
-            "exactly as shown in them.",
+            "supplies (the person's identity, the place, an object). Keep the assigned features faithful to each image.",
             "- Image 1 also sets the camera when the model edits pictures. Keep the camera position of a place reference "
             "only when the current prompt says it was taken from this shot's camera position; otherwise it shows what the "
             "place looks like, and the camera comes from the shot plan.",
@@ -608,8 +613,10 @@ class AssetStudio:
             "from the middle of the action.",
             "- Take wardrobe, state, camera position, light, colour grade and mood from the shot plan below. Invent no "
             "story facts, no extra people and no objects the plan does not mention.",
-            "- For partial references, keep only the properties assigned to each image. A material sample supplies "
-            "surface detail alone. For edits name the change and what stays fixed.",
+            "- For partial references, keep only the properties assigned to each image. Explicit reference roles below "
+            "override generic image assignments in the draft. Correct stale image numbers. A wardrobe detail must not "
+            "supply another face, body, pose, crop, backdrop or light. If the recipient or placement is unclear, ask. "
+            "For edits name the change and what stays fixed.",
             "- Photorealistic film still. Include only explicitly requested lettering. Keep its exact spelling.",
             *guided, *helpers.rule(cards or [], "prompt"),
             "- If the plan is missing something the image depends on, or a reference image contradicts the plan, say so "
@@ -632,12 +639,22 @@ class AssetStudio:
         lines += helpers.block(cards or [])
         return "\n".join(lines)
 
-    def write_material(self, refs: list[str]) -> tuple[list[Path], list[str]]:
+    def write_material(self, refs: list[str], roles=None) -> tuple[list[Path], list[str]]:
+        """Bind optional prompt instructions to the picked file even when its image number changes."""
+        if roles is None:
+            roles = {}
+        if not isinstance(roles, dict) or any(
+                token not in refs or not isinstance(role, str) or role not in REFERENCE_ROLES
+                for token, role in roles.items()):
+            raise BlockedError("Choose a valid role for each selected reference image.")
         images, captions = [], []
         for token in refs:
             try:
                 images.append(self.shelf.thumb(token, 1024))
-                captions.append(token.split(":", 1)[1])
+                caption = token.split(":", 1)[1]
+                if token in roles:
+                    caption += " | Explicit reference role. " + REFERENCE_ROLES[roles[token]]
+                captions.append(caption)
             except (KeyError, OSError) as error:
                 raise BlockedError("A reference image cannot be opened. Remove it or choose it again.") from error
         return images, captions

@@ -19,12 +19,13 @@ from pathlib import Path
 
 import evidence
 import prompting
+import quality
 from assistant import AssistantError
 from comfy import ComfyError
 from store import _atomic_write
 from takes import main_prompt
 
-ENDED = ("matched", "limit", "not_prompt", "stopped", "error")
+ENDED = ("matched", "limit", "not_prompt", "stopped", "error", "inspect")
 IMAGE_RUN = 3        # this many takes in a row spoiled by an input image, and a new take is pointless
 # Differences a director may accept for a run. A take that differs only in these ways still passes, and the page
 # says so beside the take. The key is what the page sends; the sentence is what the assistant reads.
@@ -57,6 +58,15 @@ def result_of(match: dict | None) -> str | None:
     """What a comparison says about a take: passed, mismatch, or unclear when too little of the prompt is covered."""
     if not match:
         return None
+    if "quality" in match:
+        report = match.get("quality") or {}
+        checks = report.get("checks") or {}
+        if "contradicted" in checks.values():
+            return "mismatch"
+        prompt = report.get("prompt") or {}
+        if not checks or report.get("invalid") or prompt.get("conflict") or prompt.get("unverified") or any(
+                state not in ("supported", "waived", "not_applicable") for state in checks.values()):
+            return "unclear"
     beats = match.get("beats") or []
     if any(b["status"] == "MISMATCH" for b in beats):
         return "mismatch"
@@ -154,8 +164,12 @@ class TakeLoops:
         return rows
 
     # ------------------------------------------------------------------ start and stop
-    async def start(self, shot_id: str, provider: str, new_takes: int = 8, first: str = "existing", allow=()) -> dict:
+    async def start(self, shot_id: str, provider: str, new_takes: int = 8, first: str = "existing", allow=(),
+                    *, required=None) -> dict:
         self.inbox.sequence_shot(shot_id)
+        contract = quality.checklist(shot_id, required) if required is not None else None
+        if contract:
+            new_takes, first = 0, "shot_again"
         old = self.load(shot_id)
         if old and old["status"] == "running":
             raise LoopError("This shot's loop is already running")
@@ -175,6 +189,10 @@ class TakeLoops:
                  "next_prompt": None, "next_because": None, "skipped": [], "described": {},
                  "allow": [key for key in ALLOW if key in (allow or ())]}
         existing = self._existing_takes(shot_id) if first in ("existing", "recheck", "shot", "shot_again") else []
+        if contract:
+            if not existing:
+                raise LoopError("The checklist needs an existing take.")
+            state["contract"] = contract
         if first in ("shot", "shot_again"):
             # The director changed what the shot asks for: its takes are judged by the shot's prompt as it stands now,
             # not by the prompt each was made from. What was said about a take stays true and is used again.
@@ -188,7 +206,8 @@ class TakeLoops:
             **{r["take"]: {"asked": r.get("asked") or [], "answers": r["answers"]} for r in earlier_rounds if r.get("answers")}}
         # A take an earlier run compared keeps its result, unless a recheck is asked or the director now accepts
         # other differences than that run did: then it is compared again from what was said about it.
-        same_rules = sorted((old or {}).get("allow") or []) == sorted(state["allow"])
+        same_rules = (not (old or {}).get("contract") and
+                      sorted((old or {}).get("allow") or []) == sorted(state["allow"]))
         known = {} if first in ("recheck", "shot", "shot_again") or not same_rules else {r["take"]: r for r in earlier_rounds if r.get("match")}
         for item in list(existing):
             earlier = known.get(item["rel"])
@@ -461,10 +480,17 @@ class TakeLoops:
                     "mismatches": [b["beat"] for b in r["match"]["beats"] if b["status"] == "MISMATCH"]}
                    for r in state["rounds"][:-1] if r.get("match")][-4:]
         guidance = self.guidance(state["family"]) if self.guidance else []
-        answer = await self._ask(state["provider"], prompting.match_request(
+        request = prompting.match_request(
             current["prompt"], state["family"], text, earlier, guidance,
-            self.cfg.get("project_blurb") or "this project", [ALLOW[key] for key in state.get("allow") or []]),
-            prompting.MATCH_SCHEMA)
+            self.cfg.get("project_blurb") or "this project", [ALLOW[key] for key in state.get("allow") or []])
+        schema = prompting.MATCH_SCHEMA
+        contract = state.get("contract")
+        observations = {k: v for k, v in answers.items() if isinstance(v, str) and v.strip()}
+        if current.get("fact_recheck"):
+            observations.update({"first_" + k: v for k, v in current["fact_recheck"]["observations"].items()})
+        if contract:
+            request, schema = quality.comparison(request, schema, contract, observations)
+        answer = await self._ask(state["provider"], request, schema)
         state = self._running(shot_id)
         if not state:
             return
@@ -472,6 +498,23 @@ class TakeLoops:
         current = state["rounds"][-1]
         current.update(match={k: match[k] for k in ("beats", "defects", "summary")}, changed=match["changed"],
                        checked=now(), model=answer.get("model"))
+        if contract:
+            report = quality.assess(contract, shot_id, current["prompt"], observations, answer["data"].get("facts"))
+            current["match"]["quality"] = report
+            current["result"] = result_of(current["match"])
+            step = quality.review_next_step(report, current.get("fact_recheck"))
+            if step == "request_evidence" and not report["prompt"]["unverified"] and not report["prompt"]["conflict"]:
+                current["fact_recheck"] = dict(report=report, observations=observations)
+                state["checks"] = evidence.clean_checks([dict(frames="all", region="whole",
+                    question="Describe the visible sequence of actions, contact, changes of state and any intervening occlusion, in order. State what cannot be seen.")])
+                self._save(shot_id, state)
+                await self._describe(shot_id, current["take"])
+                return
+            if step != "finish" or current["result"] != "passed":
+                state.update(status="inspect", step=None,
+                             reason="Inspect the shot requirements and the prompt. No new take was requested.")
+                self._save(shot_id, state)
+                return
         checks = evidence.clean_checks(match["checks"])
         if checks:
             state["checks"] = checks

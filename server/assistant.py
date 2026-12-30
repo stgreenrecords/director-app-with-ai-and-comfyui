@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 from config import edit_config
+import usage_log
 
 PROVIDERS = {"codex": "Codex", "claude": "Claude Code"}
 MODEL_OPTIONS = {
@@ -132,9 +133,12 @@ class Assistant:
                 shutil.copyfile(image, target)
                 names.append(target.name)
             runner = self._codex if provider == "codex" else self._claude
+            def invoke(cli, retry):
+                with usage_log.attempt(self.cfg.get("data_dir"), provider, model, settings["reasoning_effort"], retry):
+                    return runner(cli, job, prompt, names, schema, model, timeout, settings["reasoning_effort"])
             try:
                 try:
-                    data = runner(path, job, prompt, names, schema, model, timeout, settings["reasoning_effort"])
+                    data = invoke(path, False)
                 except FileNotFoundError:
                     # The tool was updated while Director was running: its folder is named after its version,
                     # so the path found earlier is gone. Look for it again and try once more.
@@ -142,7 +146,7 @@ class Assistant:
                     if not fresh or fresh == path:
                         raise AssistantError(f"{PROVIDERS[provider]} was not found on this computer") from None
                     try:
-                        data = runner(fresh, job, prompt, names, schema, model, timeout, settings["reasoning_effort"])
+                        data = invoke(fresh, True)
                     except FileNotFoundError:
                         raise AssistantError(f"{PROVIDERS[provider]} was not found on this computer") from None
             except subprocess.TimeoutExpired:
@@ -163,6 +167,7 @@ class Assistant:
         for name in names:
             command += ["--image", str(job / name)]
         proc = subprocess.run([*command, "-"], input=prompt.encode("utf-8"), capture_output=True, timeout=timeout)
+        usage_log.capture("codex", proc.stdout)
         raw = result.read_text(encoding="utf-8-sig") if result.exists() else ""
         if proc.returncode or not raw:
             events = proc.stdout.decode("utf-8", errors="replace")
@@ -197,6 +202,7 @@ class Assistant:
         proc = subprocess.run(command, input=prompt.encode("utf-8"), capture_output=True, timeout=timeout, cwd=str(job),
                               env=env)
         text = proc.stdout.decode("utf-8", errors="replace").strip()
+        usage_log.capture("claude", text)
         try:
             envelope = json.loads(text)
         except ValueError:

@@ -262,6 +262,7 @@ function renderGenerate() {
       remove.onclick = () => { gen.images.splice(index, 1); changedImages(); };
       acts.append(move(-1, "◀"), move(1, "▶"), remove);
       tile.append(acts);
+      if (image.token && !image.missing) tile.append(inspectButton([image.token]));
       holder.append(tile);
     });
     if (gen.images.length < 5) {
@@ -276,6 +277,8 @@ function renderGenerate() {
     }
   }
   const hint = suggestion();
+  const pair = endpointTokens(info.kind, gen.images);
+  if (pair) holder.append(inspectButton(pair));
   const chosen = gen.bases.find(item => item.id === gen.base);
   const differs = hint.base && chosen && hint.base.id !== chosen.id && String(chosen.id).startsWith("wf:");
   const planned = gen.recommended?.why && !gen.source && !gen.images.length ? ` ${gen.recommended.why}` : "";

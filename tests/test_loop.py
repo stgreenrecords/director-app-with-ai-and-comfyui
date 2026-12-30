@@ -35,6 +35,14 @@ def verdict(beats, revised="", checks=None):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_legacy_baseline_only_measures_prompt_coverage(self):
+        half = [beat(s) for s in ("OBSERVED", "UNKNOWN", "UNKNOWN", "OBSERVED")]
+        self.assertEqual(loop.result_of(verdict(half)), "passed")
+        # A prompt can omit the central event, leaving only two easily observed objects.
+        objects = [dict(beat("OBSERVED"), beat=name) for name in ("Hand", "Lamp")]
+        self.assertEqual(loop.result_of(verdict(objects)), "passed")
+        self.assertEqual(loop.result_of(verdict([dict(beat("ACCEPTED"), beat="Intentional silhouette")])), "passed")
+
     def test_frames_always_include_the_first_and_the_last(self):
         self.assertEqual(evidence.pick_frames(73), [0, 10, 21, 31, 41, 51, 62, 72])
         self.assertEqual(evidence.pick_frames(3), [0, 1, 2])
@@ -340,6 +348,21 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                 return state
             await asyncio.sleep(0.01)
         self.fail(f"the loop did not end: {loops.load('s1')}")
+
+    async def test_critical_unknown_is_rechecked_once_without_generation(self):
+        required = ["Hand pulls the chain."]
+        rid, = loop.quality.checklist("s1", required)["requirements"]
+        row = dict(requirement=rid, observation="", status="unknown", quote="",
+                   prompt_quote="PROMPT ONE", prompt_status="supported")
+        response = dict(verdict([beat("OBSERVED")]), facts=[row])
+        loops = self.build([{"checks": []}, response, response], [{"rel": "existing.mp4", "prompt": "OLD"}])
+        await loops.start("s1", "codex", new_takes=8, required=required)
+        state = await self.finished(loops)
+        self.assertEqual(state["status"], "inspect", state.get("error"))
+        self.assertEqual(state["new_takes"], 0)
+        self.assertIsNone(state["passed"])
+        self.assertEqual(len(self.director.described), 2)
+        self.assertEqual(state["rounds"][0]["match"]["quality"]["critical_unknown"], [rid])
 
     async def test_existing_takes_are_checked_newest_first_and_the_one_that_passes_is_named(self):
         old = [{"rel": "P/shots/01/LTX_00003_.mp4", "prompt": "RECORDED"}, {"rel": "P/shots/01/LTX_00002_.mp4", "prompt": "RECORDED"},

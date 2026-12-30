@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="760" viewBox="0 0 900 760" role="img" aria-labelledby="title desc">
+<title id="title">Which craft helpers travel with each request?</title>
+<desc id="desc">The six columns are the craft_helpers keys. See the accompanying text table for the request types that use each of the thirteen helpers.</desc>
+<style>
+  svg { --background:#f8fafc; --foreground:#182b3d; --ink:#495e72; --rule:#cfdae3; --soft:#e6edf3; --one:#155eb2; --two:#a34113; --three:#007262; }
+  @media (prefers-color-scheme:dark) {
+    svg { --background:#121c27; --foreground:#f2f6fb; --ink:#b6c6d6; --rule:#354654; --soft:#243645; --one:#84bafa; --two:#ffb27b; --three:#58debd; }
+  }
+  text { font:17px Arial,sans-serif; fill:var(--ink); }
+  .title { font-size:29px; font-weight:bold; fill:var(--foreground); }
+  .head { font-size:20px; font-weight:bold; fill:var(--foreground); }
+  .label { font-size:15px; font-weight:bold; letter-spacing:1.6px; }
+  .id,.main,.trailer,.helper { font:17px Consolas,'Liberation Mono',monospace; fill:var(--foreground); }
+  .main { fill:var(--one); } .trailer { fill:var(--two); } .helper { fill:var(--three); }
+</style>
+<rect width="900" height="760" rx="16" fill="var(--background)"/>
+<text x="30" y="36" class="label" >DIRECTOR   /   04</text>
+<text x="30" y="76" class="title" >Which craft helpers travel with each request?</text>
+<path d="M30 99h840" stroke="var(--rule)"/>
+<text x="30" y="142" class="label" >DEFAULT CRAFT CARDS</text>
+<text x="343" y="142" class="id" text-anchor="middle">story</text>
+<text x="438" y="142" class="id" text-anchor="middle">split</text>
+<text x="533" y="142" class="id" text-anchor="middle">plan-main</text>
+<text x="628" y="142" class="id" text-anchor="middle">plan-edge</text>
+<text x="723" y="142" class="id" text-anchor="middle">image</text>
+<text x="818" y="142" class="id" text-anchor="middle">video</text>
+<g>
+<path d="M30 162h840" stroke="var(--rule)"/>
+<text x="30" y="187" class="id" >horror-direction</text>
+<circle cx="343" cy="181" r="9" fill="var(--three)"/><path d="M339 181l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<circle cx="438" cy="181" r="9" fill="var(--three)"/><path d="M434 181l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M528 181h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M623 181h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M718 181h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M813 181h10" stroke="var(--rule)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 201h840" stroke="var(--rule)"/>
+<text x="30" y="226" class="id" >suspense-direction</text>
+<circle cx="343" cy="220" r="9" fill="var(--three)"/><path d="M339 220l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<circle cx="438" cy="220" r="9" fill="var(--three)"/><path d="M434 220l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M528 220h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="628" cy="220" r="9" fill="var(--three)"/><path d="M624 220l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M718 220h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M813 220h10" stroke="var(--rule)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 240h840" stroke="var(--rule)"/>
+<text x="30" y="265" class="id" >visual-language</text>
+<circle cx="343" cy="259" r="9" fill="var(--three)"/><path d="M339 259l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<circle cx="438" cy="259" r="9" fill="var(--three)"/><path d="M434 259l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M528 259h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="628" cy="259" r="9" fill="var(--three)"/><path d="M624 259l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M718 259h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="818" cy="259" r="9" fill="var(--three)"/><path d="M814 259l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 279h840" stroke="var(--rule)"/>
+<text x="30" y="304" class="id" >blocking-and-camera</text>
+<path d="M338 298h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="438" cy="298" r="9" fill="var(--three)"/><path d="M434 298l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<circle cx="533" cy="298" r="9" fill="var(--three)"/><path d="M529 298l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M623 298h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M718 298h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="818" cy="298" r="9" fill="var(--three)"/><path d="M814 298l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 318h840" stroke="var(--rule)"/>
+<text x="30" y="343" class="id" >assistant-director</text>
+<path d="M338 337h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="438" cy="337" r="9" fill="var(--three)"/><path d="M434 337l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M528 337h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M623 337h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M718 337h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M813 337h10" stroke="var(--rule)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 357h840" stroke="var(--rule)"/>
+<text x="30" y="382" class="id" >directing-performance</text>
+<path d="M338 376h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M433 376h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="533" cy="376" r="9" fill="var(--three)"/><path d="M529 376l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M623 376h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M718 376h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="818" cy="376" r="9" fill="var(--three)"/><path d="M814 376l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 396h840" stroke="var(--rule)"/>
+<text x="30" y="421" class="id" >voice-direction</text>
+<path d="M338 415h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M433 415h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="533" cy="415" r="9" fill="var(--three)"/><path d="M529 415l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M623 415h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M718 415h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="818" cy="415" r="9" fill="var(--three)"/><path d="M814 415l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 435h840" stroke="var(--rule)"/>
+<text x="30" y="460" class="id" >cinematic-lighting</text>
+<path d="M338 454h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M433 454h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="533" cy="454" r="9" fill="var(--three)"/><path d="M529 454l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M623 454h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="723" cy="454" r="9" fill="var(--three)"/><path d="M719 454l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<circle cx="818" cy="454" r="9" fill="var(--three)"/><path d="M814 454l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 474h840" stroke="var(--rule)"/>
+<text x="30" y="499" class="id" >script-supervision</text>
+<path d="M338 493h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M433 493h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M528 493h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="628" cy="493" r="9" fill="var(--three)"/><path d="M624 493l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M718 493h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M813 493h10" stroke="var(--rule)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 513h840" stroke="var(--rule)"/>
+<text x="30" y="538" class="id" >production-design</text>
+<path d="M338 532h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M433 532h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M528 532h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="628" cy="532" r="9" fill="var(--three)"/><path d="M624 532l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<circle cx="723" cy="532" r="9" fill="var(--three)"/><path d="M719 532l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M813 532h10" stroke="var(--rule)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 552h840" stroke="var(--rule)"/>
+<text x="30" y="577" class="id" >effects-previsualization</text>
+<path d="M338 571h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M433 571h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M528 571h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="628" cy="571" r="9" fill="var(--three)"/><path d="M624 571l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M718 571h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M813 571h10" stroke="var(--rule)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 591h840" stroke="var(--rule)"/>
+<text x="30" y="616" class="id" >creature-design</text>
+<path d="M338 610h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M433 610h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M528 610h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="628" cy="610" r="9" fill="var(--three)"/><path d="M624 610l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<circle cx="723" cy="610" r="9" fill="var(--three)"/><path d="M719 610l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M813 610h10" stroke="var(--rule)" stroke-width="2"/>
+</g>
+<g>
+<path d="M30 630h840" stroke="var(--rule)"/>
+<text x="30" y="655" class="id" >costume-design</text>
+<path d="M338 649h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M433 649h10" stroke="var(--rule)" stroke-width="2"/>
+<path d="M528 649h10" stroke="var(--rule)" stroke-width="2"/>
+<circle cx="628" cy="649" r="9" fill="var(--three)"/><path d="M624 649l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<circle cx="723" cy="649" r="9" fill="var(--three)"/><path d="M719 649l3 3 5-6" fill="none" stroke="var(--background)" stroke-width="2"/>
+<path d="M813 649h10" stroke="var(--rule)" stroke-width="2"/>
+</g>
+<path d="M30 670h840" stroke="var(--rule)"/>
+<text x="30" y="705" class="body" >A check mark means Director sends these cards by default. Project settings can change each column.</text>
+<text x="30" y="733" class="body" >The image column excludes costume-design for location assets unless you override the list.</text>
+</svg>

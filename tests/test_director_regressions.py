@@ -76,6 +76,95 @@ class DirectorRegressions(unittest.IsolatedAsyncioTestCase):
     def add_shot(self, name="Shot A"):
         return self.first.inbox.add_shot(name)["id"]
 
+    async def test_fact_proposals_have_exact_plan_sources_and_never_change_the_take(self):
+        sid = self.add_shot()
+        board = self.first.story
+        rows = board.load()["shots"]
+        rows[0]["action"] = "The key turns."
+        board.save({"shots": rows})
+        setup = self.first.setups.save(sid, dict(base="wf:video_ltx", prompt="A key.", images={"first": "private.png"}))
+        def fake(provider, request, images, schema):
+            self.assertIn("The key turns.", request)
+            self.assertNotIn("private.png", request)
+            self.assertEqual(images, [])
+            item = dict(fact="Key turns", kind="explicit", source="action", quote="key turns",
+                        coverage="supported", prompt_quote="invented")
+            return dict(data=dict(items=[item, dict(item, quote="not there")]))
+        with patch.object(self.main.ASSISTANT, "run", fake):
+            result = await self.client.post(f"/api/sequence/{sid}/requirements", json={"provider": "codex"})
+        self.assertEqual(result.status_code, 200, result.text)
+        item, = result.json()["items"]
+        self.assertEqual(item["coverage"], "unverified")
+        self.assertEqual(self.first.setups.load(sid), setup)
+        self.assertIsNone(self.first.loops.load(sid))
+
+    async def test_usage_is_project_bound(self):
+        u = self.main.usage_log
+        with u.scope(self.first.project["id"], "editor"):
+            with u.attempt(self.main.CFG["data_dir"], "codex", "demo", "high", False):
+                u.capture("codex", '{"type":"turn.completed","usage":{"input_tokens":19}}')
+        report = await self.client.get("/api/assistant/usage")
+        self.assertEqual(report.json()["total"][0]["input"], 19)
+        other = self.add_project()
+        report = await self.client.get("/api/assistant/usage", params={"project": other.project["id"]})
+        self.assertEqual(report.json()["total"], [])
+
+    async def test_inspection_is_read_only_and_resolves_shelf_tokens(self):
+        from PIL import Image
+        folder = self.first.shelf.roots["input"][1]
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "first.png"
+        Image.new("RGB", (192, 128), (30, 30, 30)).save(path)
+        original = path.read_bytes()
+        req = dict(tokens=["input:first.png"], rect=[.2, .2, .8, .8])
+        report = await self.client.post("/api/images/inspect", json=req)
+        self.assertEqual(report.status_code, 200, report.text[:100])
+        self.assertEqual(report.json()["images"][0]["size"], [192, 128])
+        self.assertEqual(path.read_bytes(), original)
+        for tokens, status in [([], 422), (["input:../first.png"], 404), (["input:first.png"]*3, 422)]:
+            response = await self.client.post("/api/images/inspect", json=dict(req, tokens=tokens))
+            self.assertEqual(response.status_code, status)
+
+    async def test_wardrobe_references_reach_the_image_writer_in_picker_order(self):
+        from PIL import Image
+        folder = self.first.shelf.roots["input"][1]
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, colour in (("rider", "grey"), ("weave", "green")):
+            Image.new("RGB", (36, 36), colour).save(folder / f"{name}.png")
+        refs = ["input:rider.png", "input:weave.png"]
+        common = {"provider": "codex", "refs": refs,
+                  "reference_roles": {refs[0]: "identity", refs[1]: "fabric"}}
+        shot = self.add_shot("Crossing")
+        self.first.plans.save(shot, {"characters": {"choice": ["Rider"]},
+                                     "wardrobe": {"text": "Plaid only on the cuffs."}}, "LTX")
+        needs = self.first.studio.needs(shot)["needs"]
+        targets = [{"kind": "character", "asset": "Rider", "variant": "coat", "description": "Plaid cuffs."},
+                   {"kind": "prop", "asset": "Clasp", "variant": "detail"}]
+        targets.extend({"shot_id": shot, "need": n["id"]} for n in needs if n["kind"] == "frame")
+        self.assertEqual(len(targets), 4)
+        url = "/api/assets/write?project=" + self.first.project["id"]
+        writer = Mock(return_value={"provider": "codex", "data": {"prompt": "The rider waits."}})
+        with patch.object(self.main.ASSISTANT, "run", writer):
+            for engine, page in (("nano_banana", "nano-banana.md"), ("seedream", "seedream.md"), ("ideogram", "ideogram.md")):
+                for target in targets:
+                    response = await self.client.post(url, json={**common, **target, "engine": engine})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    guidance = response.json()["guidance"]
+                    self.assertIn("costume-design/references/decisions.md", guidance)
+                    self.assertTrue(any(g.endswith("/" + page) for g in guidance))
+                    provider, prompt, files, _ = writer.call_args.args
+                    self.assertEqual(provider, "codex")
+                    self.assertEqual(files, [self.first.shelf.thumb(t, 1024) for t in refs])
+                    self.assertIn("image 1: rider.png | Explicit reference role.", prompt)
+                    self.assertIn("image 2: weave.png | Explicit reference role.", prompt)
+                    self.assertIn("**WD16 ", prompt)
+                    self.assertNotIn("Images 1 and 2 supply the identity only", prompt)
+                    if "shot_id" in target:
+                        self.assertIn("Plaid only on the cuffs.", prompt)
+            wrong = {**common, **targets[0], "reference_roles": {"input:removed.png": "fabric"}}
+            self.assertEqual((await self.client.post(url, json=wrong)).status_code, 409)
+            self.assertEqual(writer.call_count, 12)
+
     async def download_export(self, other=None):
         project = "?project=" + self.first.project["id"]
         response = await self.client.post("/api/export" + project, json={})
@@ -286,6 +375,153 @@ class DirectorRegressions(unittest.IsolatedAsyncioTestCase):
             response = await task
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.first.plans.load(shot)["status"], "reviewed")
+
+    async def test_independent_review_freezes_prefixes_before_showing_intent(self):
+        board = self.first.story
+        board.save(dict(format="Teaser", mode="own", idea="HIDDEN_WORLD", script="HIDDEN_SCRIPT",
+                        trailer_outline="B1 HIDDEN_GOAL",
+                        shots=[dict(title="HIDDEN_NAME", purpose="HIDDEN_INTENT", join="HIDDEN_CUT",
+                                    action="A bell rings.", framing="Wide"),
+                               dict(title="Door", action="HIDDEN_ROLE", framing="HIDDEN_LENS",
+                                    viewer_text="Someone opens the door."),
+                               dict(title="Last", action="LATER_EVENT")]))
+        for stage in ("idea", "split"):
+            board.add_round(stage, {"findings": []}, "Codex")
+        calls = []
+        def fake(provider, prompt, images, schema, timeout, profile):
+            self.assertEqual(images, [])
+            if "observed" in schema["required"]:
+                self.assertNotIn("HIDDEN_", prompt)
+                self.assertNotIn("LATER_EVENT", prompt)
+                prefix = json.loads(prompt.splitlines()[-1])
+                stop = len(prefix)
+                calls.append(stop)
+                self.assertEqual(stop == 2, "opens the door" in prompt)
+                data = dict(observed="sound", inference=f"READ_{stop}", expects="someone", unresolved="who",
+                            contamination="", evidence=[dict(shot=1, quote="bell rings")])
+            else:
+                self.assertEqual(sorted(calls), [1, 2])
+                for marker in ["READ_1", "READ_2", "HIDDEN_WORLD", "HIDDEN_SCRIPT", "HIDDEN_INTENT", "LATER_EVENT"]:
+                    self.assertIn(marker, prompt)
+                data = dict(findings=[], curve=[], comparisons=[
+                    dict(stop=i, shot=i, status="ambiguous", intended="visitor", difference="still unknown",
+                         suggestion="") for i in [1, 2]])
+            return dict(provider=provider, data=data)
+        with patch.object(self.main.ASSISTANT, "run", fake):
+            result = await self.client.post("/api/story/challenge", json=dict(stage="review", provider="codex", stops=[2, 1]))
+        self.assertEqual(result.status_code, 200, result.text)
+        checks = result.json()["gate"]["review"]["readings"]
+        self.assertEqual([x["inference"] for x in checks], ["READ_1", "READ_2"])
+        self.assertIn("READ_2", board.file.with_suffix(".md").read_text("utf8"))
+        self.assertEqual([r["kind"] for r in self.first.drafts.export_snapshot()[2]], ["first_read", "first_read", "review"])
+        rows = board.load()["shots"]
+        rows[1]["viewer_text"] = ""
+        changed = board.save({"shots": rows})
+        self.assertTrue(changed["gate"]["review"]["changed"])
+        self.assertNotIn("readings", changed["gate"]["review"])
+        self.assertNotIn("viewer_text", changed["shots"][1])
+        self.assertEqual(changed["rounds"][-1]["readings"], checks)
+        calls.clear()
+        with patch.object(self.main.ASSISTANT, "run", fake):
+            board.save({"shots": [rows[0], dict(rows[1], viewer_text="Someone else opens the door."), rows[2]]})
+            saved = await self.client.post("/api/story/challenge", json=dict(stage="readings", provider="codex", repeat=True))
+        self.assertEqual(saved.status_code, 200, saved.text)
+        review = saved.json()["gate"]["review"]
+        self.assertTrue(review["changed"])
+        self.assertFalse(review["independent"]["changed"])
+        self.assertEqual([x["screen_changed"] for x in review["independent"]["checks"]], [False, True])
+        self.assertEqual(review["rounds"], 1)
+
+    async def test_deep_check_resumes_only_saved_arm_and_closes_on_success(self):
+        board = self.first.story
+        board.save(dict(idea="A locked room", script="Bell", shots=[dict(title="Bell", action="Bell rings")]))
+        calls = []
+        job = self.first.reading_job
+        async def submit(**extra):
+            return await self.client.post("/api/story/challenge", json=dict(stage="deep", provider="codex", **extra))
+
+        def fake(provider, prompt, images, schema, timeout, profile):
+            step = schema["required"][0]
+            calls.append(step)
+            if step == "last_action":
+                data = dict(last_action=1, title=0, required=[])
+            elif step == "notes":
+                data = dict(notes=[])
+            elif step == "observed":
+                self.assertNotIn("PRIVATE", prompt)
+                data = dict(observed="bell", inference="visitor", expects="door", unresolved="who",
+                            contamination="", evidence=[dict(shot=1, quote="Bell")])
+                if calls.count("observed") == 1:
+                    busy = job.status()
+                    self.assertEqual(busy["active"], {"viewer_1": 1})
+                    job.control("pause", busy["id"])
+                    with self.assertRaisesRegex(ValueError, "already running"):
+                        job.execute(board, "project", None, "codex", {})
+            else:
+                self.assertIn("PRIVATE", prompt)
+                data = dict(comparisons=[dict(stop=1, shot=1, intended="visitor", difference="unknown",
+                                              suggestion="", status="ambiguous")])
+            return dict(provider=provider, data=data)
+
+        with patch.object(self.main.ASSISTANT, "run", fake):
+            paused = await submit(stops=[1], questions={"1": "PRIVATE"})
+            self.assertEqual(paused.status_code, 409, paused.text)
+            saved = (await self.client.get("/api/story/deep")).json()
+            self.assertFalse(saved["running"])
+            self.assertEqual(saved["saved"], {"boundaries": 1, "viewer_1": 1, "screen_audit": 1})
+            self.assertEqual((await submit()).status_code, 409)
+            self.assertEqual((await submit(resume="wrong")).status_code, 409)
+            self.first.reading_job = type(job)(self.first.drafts)
+            result = await submit(resume=saved["id"])
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertIsNone((await self.client.get("/api/story/deep")).json())
+            self.assertEqual(calls, ["last_action", "notes", "observed", "observed", "comparisons", "comparisons"])
+            self.assertEqual(len(self.first.drafts.export_snapshot()[2]), 6)
+            again = await submit(repeat=True)
+            self.assertEqual(again.status_code, 200, again.text)
+            self.assertEqual(calls.count("observed"), 4)
+            self.assertEqual(calls.count("comparisons"), 4)
+
+    async def test_trailer_script_outline_version_review_and_export(self):
+        board, assistant = self.first.story, self.main.ASSISTANT
+        board.save({"format": "Teaser", "idea": "A silent clock.", "mode": "together"})
+        calls = []
+
+        def respond(provider, request, files, schema, timeout, profile):
+            calls.append((request, schema))
+            data = {"script": "The bell rings.", "notes": [], "questions": []}
+            if len(calls) > 1:
+                data["trailer_outline"] = "B1 Sound <first>"
+            return {"provider": provider, "data": data, "model": "mock", "effort": "high"}
+
+        api = "/api/story/scripts"
+        with patch.object(assistant, "run", respond):
+            body = {"provider": "codex", "kind": "script"}
+            self.assertEqual((await self.client.post("/api/story/propose", json=body)).status_code, 409)
+            self.assertEqual(self.first.drafts.view()["versions"], [])
+            result = await self.client.post("/api/story/propose", json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertIn("trailer_outline", calls[-1][1]["required"])
+            self.assertEqual(board.load()["script"], "")
+            use = {"version": 1, "expected": ""}
+            board.save({"trailer_outline": "Existing"})
+            self.assertEqual((await self.client.post(api + "/use", json=use)).status_code, 409)
+            use["expected_outline"] = "Existing"
+            self.assertEqual((await self.client.post(api + "/use", json=use)).status_code, 200)
+            self.assertIn("B1 Sound <first>", board.proposal_request("split", ""))
+            board.save({"trailer_outline": "B1 Edited"})
+            review = {"version": 1, "main": True, "script": "The bell rings."}
+            self.assertEqual((await self.client.post(api + "/review", json=review)).status_code, 409)
+            review["trailer_outline"] = "B1 Edited"
+            result = await self.client.post(api + "/review", json=review)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertIn("B1 Edited", calls[-1][0])
+            self.assertEqual(calls[-1][1], calls[0][1])
+        archive, _ = await self.download_export(self.add_project())
+        self.assertEqual(archive.read("story/trailer-outline.md").decode(), "B1 Edited")
+        self.assertEqual(archive.read("story/versions/v001/trailer-outline.md").decode(), "B1 Sound <first>")
+        self.assertIn("B1 Sound &lt;first&gt;", archive.read("index.html").decode())
+        self.assertIn("B1 Edited", archive.read("story/versions/v002/reconstructed-review-request.md").decode())
 
     async def test_script_roundtrip_freezes_skills_and_switches_reviewers_without_changing_defaults(self):
         board, assistant = self.first.story, self.main.ASSISTANT

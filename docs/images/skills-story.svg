@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="864" viewBox="0 0 900 864" role="img" aria-labelledby="title desc">
+<title id="title">From a film idea to a trailer storyboard</title>
+<desc id="desc">Core skills appear in blue and trailer skills in orange. The editing pass uses a saved script. Independent readers see only the sequence through their stop.</desc>
+<style>
+  svg { --background:#f8fafc; --foreground:#182b3d; --ink:#495e72; --rule:#cfdae3; --soft:#e6edf3; --one:#155eb2; --two:#a34113; --three:#007262; }
+  @media (prefers-color-scheme:dark) {
+    svg { --background:#121c27; --foreground:#f2f6fb; --ink:#b6c6d6; --rule:#354654; --soft:#243645; --one:#84bafa; --two:#ffb27b; --three:#58debd; }
+  }
+  text { font:17px Arial,sans-serif; fill:var(--ink); }
+  .title { font-size:29px; font-weight:bold; fill:var(--foreground); }
+  .head { font-size:20px; font-weight:bold; fill:var(--foreground); }
+  .label { font-size:15px; font-weight:bold; letter-spacing:1.6px; }
+  .id,.main,.trailer,.helper { font:17px Consolas,'Liberation Mono',monospace; fill:var(--foreground); }
+  .main { fill:var(--one); } .trailer { fill:var(--two); } .helper { fill:var(--three); }
+</style>
+<rect width="900" height="864" rx="16" fill="var(--background)"/>
+<text x="30" y="36" class="label" >DIRECTOR   /   01</text>
+<text x="30" y="76" class="title" >From a film idea to a trailer storyboard</text>
+<path d="M30 99h840" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 154) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M8 16h74v36H8z M18 25h42 M18 40h28" fill="var(--background)"/><circle cx="69" cy="33" r="8" fill="var(--one)" stroke="none"/></g>
+<text x="125" y="147.5" class="head" >Logline</text>
+<text x="125" y="172.5" class="body" >Propose the central conflict.</text>
+<text x="440" y="147.5" class="main" >planning-script</text>
+<text x="440" y="172.5" class="trailer" >trailer-dramaturgy</text>
+</g>
+<path d="M66 190v34m-5-5 5 5 5-5" fill="none" stroke="var(--ink)" stroke-width="1.6"/>
+<path d="M113 208h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 262) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M8 6h69l9 9v43H8z" fill="var(--background)"/><path d="M77 6v10h9M19 18h27M19 29h56M19 37h43M19 45h51"/><path d="M19 18h27" stroke="var(--one)" stroke-width="3"/></g>
+<text x="125" y="255.5" class="head" >Idea challenge</text>
+<text x="125" y="280.5" class="body" >Test what the audience learns.</text>
+<text x="440" y="255.5" class="main" >planning-script</text>
+<text x="440" y="280.5" class="trailer" >trailer-dramaturgy  trailer-reveal-design</text>
+</g>
+<path d="M66 298v34m-5-5 5 5 5-5" fill="none" stroke="var(--ink)" stroke-width="1.6"/>
+<path d="M113 316h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 370) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M7 29h77v26H7z" fill="var(--soft)"/><path d="M10 19h77v26H10z" fill="var(--background)"/><path d="M13 9h77v26H13z" fill="var(--background)"/><path d="M21 18h25M21 25h38"/><rect x="69" y="16" width="12" height="12" fill="var(--three)" stroke="none"/></g>
+<text x="125" y="351" class="head" >Script proposal</text>
+<text x="125" y="376" class="body" >Group actions and dialogue</text>
+<text x="125" y="401" class="body" >into outline blocks (B).</text>
+<text x="440" y="351" class="main" >planning-script</text>
+<text x="440" y="376" class="trailer" >trailer-dramaturgy  trailer-reveal-design</text>
+<text x="440" y="401" class="trailer" >trailer-montage</text>
+</g>
+<path d="M66 406v34m-5-5 5 5 5-5" fill="none" stroke="var(--ink)" stroke-width="1.6"/>
+<path d="M113 424h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 478) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="12" width="87" height="41" rx="3" fill="var(--background)"/><path d="M9 19h26v12H9z M38 19h10v12H38z M51 19h32v12H51z" fill="var(--soft)"/><path d="M9 37h54v8H9z M66 37h17v8H66z" fill="var(--two)" stroke="none"/><path d="M49 8v48" stroke="var(--foreground)" stroke-width="1.6"/></g>
+<text x="125" y="459" class="head" >Edit plan</text>
+<text x="125" y="484" class="body" >Map consecutive script lines</text>
+<text x="125" y="509" class="body" >to picture changes (V).</text>
+<text x="440" y="471.5" class="trailer" >trailer-reveal-design  trailer-montage</text>
+<text x="440" y="496.5" class="trailer" >trailer-shot-design</text>
+</g>
+<path d="M66 514v34m-5-5 5 5 5-5" fill="none" stroke="var(--ink)" stroke-width="1.6"/>
+<path d="M113 532h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 586) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><rect x="2" y="7" width="90" height="49" rx="2" fill="var(--background)"/><path d="M2 14h90M2 49h90" stroke-dasharray="3 4" stroke-width="2"/><path d="M8 20h35v23H8z M49 20h36v23H49z" fill="var(--soft)"/><circle cx="23" cy="31" r="4" fill="var(--two)"/><path d="M13 43q10-15 20 0 M54 43l9-12 6 6 8-10 8 16" fill="var(--one)"/></g>
+<text x="125" y="567" class="head" >Shot split and joins</text>
+<text x="125" y="592" class="body" >Stage each change. Check</text>
+<text x="125" y="617" class="body" >what carries across the cut.</text>
+<text x="440" y="567" class="main" >planning-script  stitching-shots</text>
+<text x="440" y="592" class="trailer" >trailer-reveal-design  trailer-montage</text>
+<text x="440" y="617" class="trailer" >trailer-shot-design</text>
+</g>
+<path d="M66 622v34m-5-5 5 5 5-5" fill="none" stroke="var(--ink)" stroke-width="1.6"/>
+<path d="M113 640h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 694) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M6 32Q45-7 88 32Q45 71 6 32Z" fill="var(--background)"/><circle cx="47" cy="32" r="15" fill="var(--two)"/><circle cx="47" cy="32" r="7" fill="var(--foreground)"/><circle cx="43" cy="28" r="3" fill="var(--background)" stroke="none"/></g>
+<text x="125" y="675" class="head" >Independent reading</text>
+<text x="125" y="700" class="body" >Stop before later shots</text>
+<text x="125" y="725" class="body" >can explain the action.</text>
+<text x="440" y="687.5" class="body" >Screen descriptions through the stop</text>
+<text x="440" y="712.5" class="body" >No outline, purpose or later shots</text>
+</g>
+<path d="M66 730v34m-5-5 5 5 5-5" fill="none" stroke="var(--ink)" stroke-width="1.6"/>
+<path d="M113 748h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 802) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M6 8h79v47H6z" fill="var(--background)"/><path d="M15 20h31M15 31h25M15 42h35"/><circle cx="62" cy="26" r="12" fill="var(--soft)"/><path d="M71 35l12 12M54 26h16M62 18v16" stroke="var(--one)" stroke-width="2"/></g>
+<text x="125" y="783" class="head" >Full story review</text>
+<text x="125" y="808" class="body" >Compare intended reveals</text>
+<text x="125" y="833" class="body" >with the recorded readings.</text>
+<text x="440" y="795.5" class="main" >story-review</text>
+<text x="440" y="820.5" class="trailer" >trailer-review</text>
+</g>
+</svg>

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="783" viewBox="0 0 900 783" role="img" aria-labelledby="title desc">
+<title id="title">What each check can see</title>
+<desc id="desc">Only full story review uses the review skills. Readers see limited text. Image checks are local. In Match the prompt the assistant receives text only.</desc>
+<style>
+  svg { --background:#f8fafc; --foreground:#182b3d; --ink:#495e72; --rule:#cfdae3; --soft:#e6edf3; --one:#155eb2; --two:#a34113; --three:#007262; }
+  @media (prefers-color-scheme:dark) {
+    svg { --background:#121c27; --foreground:#f2f6fb; --ink:#b6c6d6; --rule:#354654; --soft:#243645; --one:#84bafa; --two:#ffb27b; --three:#58debd; }
+  }
+  text { font:17px Arial,sans-serif; fill:var(--ink); }
+  .title { font-size:29px; font-weight:bold; fill:var(--foreground); }
+  .head { font-size:20px; font-weight:bold; fill:var(--foreground); }
+  .label { font-size:15px; font-weight:bold; letter-spacing:1.6px; }
+  .id,.main,.trailer,.helper { font:17px Consolas,'Liberation Mono',monospace; fill:var(--foreground); }
+  .main { fill:var(--one); } .trailer { fill:var(--two); } .helper { fill:var(--three); }
+</style>
+<rect width="900" height="783" rx="16" fill="var(--background)"/>
+<text x="30" y="36" class="label" >DIRECTOR   /   03</text>
+<text x="30" y="76" class="title" >What each check can see</text>
+<path d="M30 99h840" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 157.5) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M8 6h69l9 9v43H8z" fill="var(--background)"/><path d="M77 6v10h9M19 18h27M19 29h56M19 37h43M19 45h51"/><path d="M19 18h27" stroke="var(--one)" stroke-width="3"/></g>
+<text x="125" y="138.5" class="head" >Production notes</text>
+<text x="125" y="163.5" class="body" >Action and framing identify</text>
+<text x="125" y="188.5" class="body" >who does what, where and when.</text>
+<text x="440" y="138.5" class="body" >Screen description</text>
+<text x="440" y="163.5" class="body" >Keep only visible and audible cues.</text>
+<text x="440" y="188.5" class="body" >If blank, action and framing are used.</text>
+</g>
+<path d="M113 215h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 271) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M6 32Q45-7 88 32Q45 71 6 32Z" fill="var(--background)"/><circle cx="47" cy="32" r="15" fill="var(--two)"/><circle cx="47" cy="32" r="7" fill="var(--foreground)"/><circle cx="43" cy="28" r="3" fill="var(--background)" stroke="none"/></g>
+<text x="125" y="264.5" class="head" >Check readings only</text>
+<text x="125" y="289.5" class="body" >One fresh reader per stop.</text>
+<text x="440" y="252" class="body" >Screen text and shot durations</text>
+<text x="440" y="277" class="body" >The comparison editor gets the story</text>
+<text x="440" y="302" class="body" >after the readings are recorded.</text>
+</g>
+<path d="M113 327h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 383) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M7 29h77v26H7z" fill="var(--soft)"/><path d="M10 19h77v26H10z" fill="var(--background)"/><path d="M13 9h77v26H13z" fill="var(--background)"/><path d="M21 18h25M21 25h38"/><rect x="69" y="16" width="12" height="12" fill="var(--three)" stroke="none"/></g>
+<text x="125" y="376.5" class="head" >Deep check</text>
+<text x="125" y="401.5" class="body" >Two fresh readers per stop.</text>
+<text x="440" y="364" class="body" >Screen text without timing or bracketed cues</text>
+<text x="440" y="389" class="body" >Recheck saved shot IDs after edits.</text>
+<text x="440" y="414" class="body" >A removed shot stays unmatched.</text>
+</g>
+<path d="M113 439h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 495) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M6 8h79v47H6z" fill="var(--background)"/><path d="M15 20h31M15 31h25M15 42h35"/><circle cx="62" cy="26" r="12" fill="var(--soft)"/><path d="M71 35l12 12M54 26h16M62 18v16" stroke="var(--one)" stroke-width="2"/></g>
+<text x="125" y="488.5" class="head" >Full story review</text>
+<text x="125" y="513.5" class="body" >A separate review of the plan.</text>
+<text x="440" y="476" class="main" >story-review</text>
+<text x="440" y="501" class="trailer" >trailer-review</text>
+<text x="440" y="526" class="body" >The second skill is for trailers and teasers.</text>
+</g>
+<path d="M113 551h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 607) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M7 6h80v49H7z" fill="var(--background)"/><path d="M13 12h68v36H13z" fill="var(--soft)"/><circle cx="32" cy="23" r="6" fill="var(--two)" stroke="none"/><path d="M13 48l18-13 9 6 21-20 20 27z" fill="var(--one)"/></g>
+<text x="125" y="600.5" class="head" >Image or frame pair</text>
+<text x="125" y="625.5" class="body" >Inspect images locally.</text>
+<text x="440" y="588" class="body" >Look for clipping and changes in detail.</text>
+<text x="440" y="613" class="body" >Compare corresponding crops only when</text>
+<text x="440" y="638" class="body" >framing and focus make that meaningful.</text>
+</g>
+<path d="M113 663h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 719) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><rect x="4" y="12" width="85" height="41" rx="4" fill="var(--background)"/><path d="M12 32h6l6-10 6 22 7-30 6 34 8-24 6 16 6-10 6 2h12" stroke="var(--one)" stroke-width="2.6"/></g>
+<text x="125" y="700" class="head" >Match the prompt</text>
+<text x="125" y="725" class="body" >Local models describe the take</text>
+<text x="125" y="750" class="body" >without seeing the prompt.</text>
+<text x="440" y="700" class="body" >The assistant compares the description</text>
+<text x="440" y="725" class="body" >and transcript with the prompt.</text>
+<text x="440" y="750" class="body" >Only you can approve a take.</text>
+</g>
+</svg>

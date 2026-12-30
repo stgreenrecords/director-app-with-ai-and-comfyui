@@ -26,6 +26,7 @@ COUNTS = {
     "blocking-and-camera/references/decisions.md": ("BC", 13),
     "blocking-and-camera/references/camera-coverage.md": ("CC", 16),
     "cinematic-lighting/references/decisions.md": ("CL", 20),
+    "costume-design/references/decisions.md": ("WD", 16),
     "creature-design/references/decisions.md": ("CD", 20),
     "directing-performance/references/decisions.md": ("DP", 8),
     "effects-previsualization/references/decisions.md": ("FX", 17),
@@ -120,6 +121,25 @@ class ShippedHelpers(unittest.TestCase):
         for part in ("Craft helper cards follow at the end", "### production-design/references/decisions.md", "**CL1 "):
             self.assertIn(part, image)
 
+    def test_costumes_travel_with_character_object_and_endpoint_prompts(self):
+        studio = assets.AssetStudio.__new__(assets.AssetStudio)
+        studio.cfg = {}
+        path = "costume-design/references/decisions.md"
+        for kind, title in (("character", "Identity sheet"), ("character", "Back view"),
+                            ("prop", "Work jacket"), ("prop", "Brass clasp"),
+                            ("frame", "First frame"), ("frame", "Last frame"), ("location", "Road")):
+            with self.subTest(title=title):
+                cards = helpers.load(self.root, "image", asset_kind=kind)
+                request = studio.write_request(title, kind, "", "", [], "", "", cards=cards)
+                self.assertEqual(path in request, kind != "location")
+                if kind != "location":
+                    self.assertIn("**WD16 ", request)
+        for use in ("story", "split", "plan-main", "video"):
+            self.assertNotIn(path, helpers.files(helpers.load(self.root, use)))
+        self.assertEqual(helpers.load(self.root, "image", {"image": []}, asset_kind="frame"), [])
+        custom = helpers.load(self.root, "image", {"image": ["costume-design"]}, asset_kind="location")
+        self.assertEqual(helpers.files(custom), [path])
+
     def test_each_plan_reviewer_reads_its_own_helpers(self):
         root = self.root
         cfg = {"project_root": str(root), "comfy_output_dir": str(root / "out"), "take_reviews_dir": str(root / "rev"),
@@ -128,7 +148,7 @@ class ShippedHelpers(unittest.TestCase):
         main, edge = book.review_request("main", "== The shot plan ==", []), book.review_request("edge", "== The shot plan ==", [])
         for part in ("Name the card ID", "### blocking-and-camera/references/camera-coverage.md", "**DP1 ", "**CL1 "):
             self.assertIn(part, main)
-        for part in ("### script-supervision/references/decisions.md", "**PD1 ", "**FX1 ", "**CD1 ", "**SD1 "):
+        for part in ("### script-supervision/references/decisions.md", "**PD1 ", "**FX1 ", "**CD1 ", "**SD1 ", "**WD16 "):
             self.assertIn(part, edge)
         self.assertNotIn("**CL1 ", edge)
         self.assertNotIn("**PD1 ", main)

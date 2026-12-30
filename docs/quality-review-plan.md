@@ -1,6 +1,8 @@
 # Director quality review implementation plan
 
-**Start here for Claude or Codex.** Read AGENTS.md, CLAUDE.md, README.md and REQUIREMENTS.md first. This is a proposed work plan, not a feature announcement. The pilot lives in [quality-review-pilot.json](quality-review-pilot.json). The first change is Q0 and Q1 below. It needs no generation, new models, account or network. Run tests directly with the project's Python. Step R0 of the [remake trial](#remake-trial-a-known-short-film) needs no generation either and can run beside them.
+**Start here for Claude or Codex.** Read AGENTS.md, CLAUDE.md, README.md and REQUIREMENTS.md first. The pilot lives in [quality-review-pilot.json](quality-review-pilot.json). Several steps have software tests. Validation on labelled media is still outstanding.
+
+**Current implementation.** The checklist in Match the prompt checks an existing take against the current prompt. A person chooses the required facts. Suggestions must cite the saved shot plan or action. For missing evidence the comparison can request one follow-up description. A contradiction or unsupported critical fact stops for inspection. The technical inspection in Assets, Library and Generate shows source measurements. The paired test needs confirmation of comparable view and focus, plus matching landmarks. Semantic still review, exact workflow delivery transforms, region-specific follow-up questions, human waiver controls and calibration on labelled media remain open.
 
 ## Purpose
 
@@ -40,8 +42,8 @@ Each checkbox is a reviewable change. Keep storage local. Do not start a batch o
 
 ### Q0. Establish a reproducible baseline
 
-- [ ] Read the pilot and add `tests/test_quality_contract.py`. Load the fixture and check unique IDs, ordered events, valid shot references, allowed exceptions and expected reasons. Use a copy of the fixture with the expected labels removed as reviewer input.
-- [ ] Demonstrate the existing half-coverage case in `tests/test_loop.py`. Capture a second case where every prompt beat is observed but the prompt omits the plan's central event. Capture a third where a planned silhouette is intentional. Keep a record of the old outcomes for comparison.
+- [x] Read the pilot and add `tests/test_quality_contract.py`. Load the fixture and check unique IDs, ordered events, valid shot references, allowed exceptions and expected reasons. Use a copy of the fixture with the expected labels removed as reviewer input.
+- [x] Demonstrate the existing half-coverage case in `tests/test_loop.py`. Capture a second case where every prompt beat is observed but the prompt omits the plan's central event. Capture a third where a planned silhouette is intentional. Keep a record of the old outcomes for comparison.
 - [ ] Collect existing stills and takes locally through Director where available. Start with one location, one actor, one prop, one reaction and a cut. Assign random trial IDs. Keep the person's annotations separate from all observer inputs. Use mock evidence until media and labels exist.
 
 **Done when** the baseline and the same three cases can be replayed offline. Separate software fixtures from evidence that the observer can actually see a defect.
@@ -298,4 +300,4 @@ For motion begin with [OpenCV feature tracking](https://docs.opencv.org/4.13.0/d
 
 ## Handoff for the next implementation session
 
-Read the pilot. Implement Q0 and Q1 first in a small change. When the verdict is built, begin with the methods marked ready in the trial measurements. Start with a failing critical-unknown test, then a pure reducer and adapter for the existing loop. Keep the existing no-checklist behavior explicitly covered. Run `tests/test_quality_contract.py`, `tests/test_loop.py`, `tests/test_prompting.py` and `tests/test_director_regressions.py` directly. R0 can start at the same time once the person has supplied the film. Report what was measured, what is still unknown and the next unchecked item. Mark boxes only after verification. Do not install models, spend credits or touch user media to complete this step.
+Replay `tests/test_quality_contract.py`, `tests/test_loop.py`, `tests/test_image_evidence.py`, `tests/test_prompting.py` and `tests/test_director_regressions.py`. Next verify critical unknowns and deliberate exceptions on a short labelled sample, and compare the source patch measurements to the actual workflow input after resizing. Preserve the blind local observation boundary. Mark boxes only after verification. Do not install models, spend credits or touch user media to complete the software tests.

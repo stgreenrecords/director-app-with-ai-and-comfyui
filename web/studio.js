@@ -9,7 +9,7 @@ function healthProblems(health) {
   return (health.comfy.state !== "ready" ? 1 : 0) + health.workflows.filter(flow => !flow.optional && flow.status === "error").length;
 }
 const studio = { board: null, assets: null, assetsPrint: "", timer: null, openPrompt: new Set(), busyNeed: "",
-  referenceDrafts: new Map() };
+  referenceDrafts: new Map(), referenceRoles: new Map() };
 state.view = location.hash === "#cinematography" ? "story" : localStorage.getItem("studio.view") || "sequence";
 state.step = localStorage.getItem("studio.step") || "plan";
 const STEPS = [["plan", "Plan"], ["assets", "Assets"], ["takes", "Takes"], ["final", "Final"]];
@@ -390,12 +390,19 @@ function paintAssets(data, holder) {
 function thumbUrl(token, width) { return projectPath(`/api/images/thumb?token=${encodeURIComponent(token)}${width ? "&width=" + width : ""}`); }
 function fileUrl(token) { return projectPath(`/api/images/file?token=${encodeURIComponent(token)}`); }
 
-function imageReferences(limit, suggested, override = null, save = () => {}) {
+function imageReferences(limit, suggested, override = null, save = () => {}, roles = new Map(), allowRoles = () => true) {
   const element = el("div", "image-references");
   const value = () => override ?? suggested;
-  function change(refs) { override = refs; save(refs); paint(); }
+  const assignments = () => allowRoles() ? Object.fromEntries(value().filter(t => roles.has(t)).map(t => [t, roles.get(t)])) : {};
+  function change(refs) {
+    if (refs === null) roles.clear();
+    override = refs;
+    save(refs);
+    paint();
+  }
   function paint() {
     const refs = value();
+    for (const token of roles.keys()) if (!refs.includes(token)) roles.delete(token);
     const header = el("div", "asset-controls");
     const count = el("span", "hint", `Reference images (${refs.length}/${limit})`);
     const add = el("button", "btn btn-sm btn-ghost", "Add reference image…");
@@ -442,9 +449,29 @@ function imageReferences(limit, suggested, override = null, save = () => {}) {
       strip.append(tile);
     });
     element.replaceChildren(header, strip);
+    if (!refs.length || !allowRoles()) return;
+    const panel = el("details", "reference-roles");
+    panel.open = roles.size > 0;
+    panel.append(el("summary", "", "Reference roles for the prompt assistant"),
+      el("p", "hint", "Choose what each image supplies, then use Write prompt. Changing a role does not edit the current prompt. Check the image numbers before generating."));
+    refs.forEach((token, index) => {
+      const label = el("label", "asset-controls");
+      const select = el("select", "move-select");
+      for (const [key, title] of [["", "Use the brief"], ["identity", "Identity only"], ["costume", "Garment only"],
+        ["fabric", "Fabric or pattern only"], ["accessory", "Accessory only"]]) {
+        const option = el("option", "", title);
+        option.value = key;
+        select.append(option);
+      }
+      select.value = roles.get(token) || "";
+      select.onchange = () => { if (select.value) roles.set(token, select.value); else roles.delete(token); };
+      label.append(el("span", "", `Image ${index + 1}`), select);
+      panel.append(label);
+    });
+    element.append(panel);
   }
   paint();
-  return { element, value, suggest: refs => { suggested = refs; paint(); } };
+  return { element, value, assignments, suggest: refs => { suggested = refs; paint(); } };
 }
 
 /* The image model for the next generation. One choice for the whole app, remembered in this browser. Ideogram has two
@@ -497,6 +524,7 @@ function assetCard(data, need) {
   if (need.token) { picture.src = thumbUrl(need.token); picture.onclick = () => zoom(fileUrl(need.token)); }
   const text = el("div", "asset-text");
   text.append(el("strong", "", need.title), el("div", "hint", need.why));
+  if (need.token) text.append(inspectButton([need.token]));
   const label = { ready: "Ready", candidate: need.candidates.length ? "Pick one" : "Not approved", missing: "Missing", blocked: "Waiting", optional: "Optional" }[need.status];
   top.append(picture, text, el("span", `st ${need.status === "optional" ? "low" : need.status === "blocked" ? "candidate" : need.status}`, label));
   card.append(top);
@@ -518,7 +546,7 @@ function assetCard(data, need) {
       approve.onclick = () => call("approve", { candidate: candidate.id });
       const drop = el("button", "btn btn-sm btn-ghost", "Discard");
       drop.onclick = () => call("discard", { candidate: candidate.id });
-      row.append(approve, drop);
+      row.append(approve, inspectButton([candidate.token]), drop);
       cell.append(image, row);
       grid.append(cell);
     });
@@ -545,11 +573,12 @@ function assetCard(data, need) {
   edit.onclick = () => { studio.openPrompt.has(need.id) ? studio.openPrompt.delete(need.id) : studio.openPrompt.add(need.id); editor.hidden = !studio.openPrompt.has(need.id); if (!editor.hidden) editor.focus(); };
   const generate = el("button", "btn btn-sm btn-gen", need.candidates.length || need.token ? "Generate more" : "Generate");
   const referenceKey = JSON.stringify([shotKey, need.id]);
+  if (!studio.referenceRoles.has(referenceKey)) studio.referenceRoles.set(referenceKey, new Map());
   const refs = imageReferences(data.reference_limit, need.refs, studio.referenceDrafts.get(referenceKey), selection => {
     if (selection === null) studio.referenceDrafts.delete(referenceKey);
     else studio.referenceDrafts.set(referenceKey, selection);
     engine.sync();
-  });
+  }, studio.referenceRoles.get(referenceKey), () => need.kind !== "location");
   const waiting = need.waits.length > 0 && need.status !== "ready";
   const engine = imageEngine(data.engines, refs.value, () => {
     generate.disabled = waiting || !data.client.connected || studio.busyNeed === need.id || !!engine.problem();
@@ -586,7 +615,7 @@ function assetCard(data, need) {
     write.textContent = `Asking ${providerLabel()}…`;
     try {
       const result = await api("/api/assets/write", { provider: $("#assistant").value, shot_id: shotKey, need: need.id,
-        current: editor.value, refs: refs.value(), engine: engine.value() });
+        current: editor.value, refs: refs.value(), reference_roles: refs.assignments(), engine: engine.value() });
       editor.value = result.prompt;
       drafts.save(editor);
       editor.hidden = false;
@@ -685,7 +714,8 @@ function variantForm(data, holder, preset) {
       [item.name, item.key].some(candidate => candidate.toLowerCase() === name));
     return [...new Set((existing?.variants || []).map(item => item.token).filter(Boolean))].slice(0, 3);
   };
-  const refs = imageReferences(data.reference_limit, suggestions(), null, () => engine.sync());
+  const refs = imageReferences(data.reference_limit, suggestions(), null, () => engine.sync(), new Map(),
+    () => kind.value !== "location");
   asset.oninput = kind.onchange = () => { refs.suggest(suggestions()); engine.sync(); };
   const fields = () => ({ kind: kind.value, asset: asset.value.trim(), variant: variant.value.trim(),
     description: description.value.trim(), refs: refs.value(), engine: engine.value() });
@@ -703,7 +733,8 @@ function variantForm(data, holder, preset) {
     write.disabled = true;
     write.textContent = `Asking ${providerLabel()}…`;
     try {
-      const result = await api("/api/assets/write", { provider: $("#assistant").value, ...f, current: promptBox.hidden ? "" : promptBox.value, instruction: f.description });
+      const result = await api("/api/assets/write", { provider: $("#assistant").value, ...f, reference_roles: refs.assignments(),
+        current: promptBox.hidden ? "" : promptBox.value, instruction: f.description });
       promptBox.value = result.prompt;
       drafts.save(promptBox);
       promptBox.hidden = false;
@@ -785,7 +816,7 @@ function paintLibrary(data, holder) {
       const strip = el("div", "lib-strip");
       asset.variants.forEach(variant => {
         const cell = el("div", "lib-var");
-        if (variant.token) { const image = el("img"); image.loading = "lazy"; image.src = thumbUrl(variant.token); image.onclick = () => zoom(fileUrl(variant.token)); cell.append(image); }
+        if (variant.token) { const image = el("img"); image.loading = "lazy"; image.src = thumbUrl(variant.token); image.onclick = () => zoom(fileUrl(variant.token)); cell.append(image, inspectButton([variant.token])); }
         else cell.append(el("div", "hole", "no image"));
         const line = el("div", "lib-cap");
         line.append(el("span", "", variant.label), el("span", `st ${variant.status === "approved" || variant.status === "provided" ? "ready" : variant.status === "missing" ? "missing" : "candidate"}`, variant.status));

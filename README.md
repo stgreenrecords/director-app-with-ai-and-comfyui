@@ -4,6 +4,8 @@ Director is a local app for making films, trailers and shorts with AI video mode
 
 An AI assistant, Claude Code or Codex, works inside Director with you: it challenges your story, checks that shots will cut together, writes prompts for each video model, compares takes with their prompts, translates the whole app into your language, and sets Director up on your computer. **You remain the only one who approves anything**: a plan, a picture, a take.
 
+[Story and shots](#working-with-director) · [Workflows](#workflows) · [Skill diagrams](#skills) · [Requirements](REQUIREMENTS.md)
+
 ## What it does
 
 - **Story.** Start from an idea. Bring your own script and shot split, or develop them with the assistant. The idea and the split are challenged against screenwriting practice (`planning-script`), every cut between two shots is checked (`stitching-shots`), and a fresh reader reviews the finished plan for grip and surprise (`story-review`). Craft helpers add decision cards on suspense, light, blocking, performance, voice, design and continuity to story challenges, plan reviews and prompts. Everything stays editable: the whole story and every single shot.
@@ -78,7 +80,31 @@ Steps that cannot be finished right away (for example model downloads, or restar
 4. **Queue shots…** on the Sequence page queues several shots at once, each with its saved setup.
 5. Review the takes, mark the ones you like, approve the final take. "Play approved takes" plays the film so far.
 
+### Turn a trailer script into shots
+
+For **Trailer** and **Teaser**, proposing a split from a saved script adds an editing pass. The assistant groups consecutive script lines and proposes the picture changes within each passage. One line of dialogue can run across several shots. Two successive cues can share a continuous view. The proposal keeps cut duration separate from the length of a generated take.
+
+After you use a proposal, open **Script lines and proposed picture changes**. Each V label links a proposed view to a shot through its purpose. Review unlinked views, combined views and order changes. The links do not establish that the image shows everything written in the script. Check participants, time, contact, reaction and outcome against the actual action and framing. Keep identities needed for staging in the action and use a separate screen description whenever those facts should stay hidden from a viewer. Changing the script or outline makes the old map stale.
+
+### Check a storyboard before generating media
+
+On **Story**, use **Check readings only** for a first impression at selected shots. **Deep check** also looks for missed events and separates the final dramatic action, title and ending. Pin a critical action by entering its shot number or a question such as `12 Can we see the lock engage?` on a separate line. A pin adds a stop immediately before that shot when possible. Automatic selection can miss an essential gesture.
+
+Each deep stop starts two fresh assistant sessions. Each sees only the screen descriptions up to that stop, with durations and bracketed cues hidden from the text. If a separate description is absent, action and framing supply the text. Check that the fallback does not disclose identities or intent. Only the comparison editors see your questions and the story. Examine the quotations and differences, especially where the readers disagree. Two readings can share a mistake.
+
+**Screen description notes** lists possible omissions and hints. **Test suggestions on a copy** spends another set of calls on temporary replacements. A suggestion can itself give away the answer. Check it against the original before editing. **Recheck the same shots** follows saved shot IDs after edits. It uses the previously selected version of the descriptions. Changed text and a changed interpretation are reported separately. None of these actions completes the full story review.
+
+Deep checks can take minutes and use many tokens. **Pause after active sessions** lets the current calls finish. **Resume deep check** uses the saved questions and skips responses already recorded in the same project and check. Keep the story, assistant settings, language and app version unchanged. The two readers always have separate records. After a response repeatedly fails validation, close the paused check and start a fresh one. Closing ends recovery and retains the project archive.
+
+**Assistant usage for this project** shows locally recorded CLI counters when available. The local `assistant-usage.sqlite3` stores attempt metadata under a hashed project identifier. It omits prompts, replies, media and account details. Cache and reasoning figures can be subsets of other counts. Missing counters are unknown. This log cannot measure your subscription balance.
+
+### Inspect an image or a pair
+
+In the asset library use **Inspect image** to examine a crop, contrast, clipping and detail locally. In a first-and-last-frame setup choose **Compare first and last**. Select a region and confirm comparable framing and focus only when appropriate. Director attempts to align common features and can flag a drop in fine detail. A new camera angle, a focus change, grain or a different subject can invalidate the comparison. Always check the crops yourself. These measurements do not identify a character, judge composition or verify continuity.
+
 ### Match the prompt
+
+To investigate one existing take without generating another, open **Check required facts**. Write one observable fact per line or use **Suggest facts from the plan** and add the relevant items yourself. Check the source quotes and any gaps in the current prompt. **Check existing take only** requests a fresh local description of the latest take and can request one additional description. The comparison assistant receives text only. An unmentioned detail may have escaped the local description. Inspect the take before changing the prompt.
 
 **Match all shots…** on the Sequence page, or **Run until it matches** in a shot's Takes step, looks for a take whose description matches its prompt:
 
@@ -110,44 +136,100 @@ For a **Music video** in the story sequence, Director recommends **LTX 2.5 · mu
 
 ## Skills
 
-The assistant's working methods are plain Markdown files in `skills/`. Director puts them into the assistant's instructions when the task calls for them.
+Director includes **25 [skills](skills/)**. Seven cover setup, story and prompts. Five more apply to trailers and teasers. The remaining thirteen supply craft advice for specific requests. Each name below opens the Markdown instructions that ship with Director.
 
-| Skill | Used when |
+[Story and editing](#story-and-editing) · [Shot plans and prompts](#shot-plans-and-prompts) · [Independent checks](#independent-checks) · [Craft helpers](#craft-helpers)
+
+### Story and editing
+
+Choose **Trailer** or **Teaser** in **Story** to add the five trailer skills. The diagram follows a proposed script through the full story review. Blue labels show general skills, orange labels show trailer skills and green labels in the following diagrams show craft helpers.
+
+![Trailer workflow from logline and idea challenge through script, proposed picture changes, shot split, independent reading and full review.](docs/images/skills-story.svg)
+
+| Skill | When Director uses it |
 |---|---|
-| `director-onboarding` | The guided setup |
-| `planning-script` | The idea and the shot split are challenged |
-| `stitching-shots` | A split is proposed or challenged, and every time a prompt is written for a shot |
-| `story-review` | The finished plan is reviewed by a fresh reader, in a new session |
-| `video-prompting` | A prompt is written or diagnosed for LTX, MiniMax H3 or Seedance 2.6 |
-| `still-prompt-composition` | An image prompt is written: what the picture holds and where the camera stands |
-| `image-prompting` | An image prompt is written or diagnosed for Nano Banana, Seedream 5.5 or Ideogram 4.6: reference images, edits, and the photographer's brief that makes it read as a photograph |
+| [`planning-script`](skills/planning-script/SKILL.md) | Propose loglines, a script or a shot split. Challenge the idea or the split. |
+| [`trailer-dramaturgy`](skills/trailer-dramaturgy/SKILL.md) | Find the trailer's central question and choose events for the logline, idea challenge and script. |
+| [`trailer-reveal-design`](skills/trailer-reveal-design/SKILL.md) | Track what viewers can infer at the idea, script, edit and split stages. |
+| [`trailer-montage`](skills/trailer-montage/SKILL.md) | Plan picture and sound together across the script, edit and shot split. |
+| [`trailer-shot-design`](skills/trailer-shot-design/SKILL.md) | Turn script lines into proposed picture changes and stage them as shots with observable actions. |
+| [`stitching-shots`](skills/stitching-shots/SKILL.md) | Check adjacent shots when proposing or challenging a split. Carry the joins into frame and video prompts when the shot has story context. |
+| [`story-review`](skills/story-review/SKILL.md) | Review the full plan for engagement, surprise and points where a viewer might lose interest. |
+| [`trailer-review`](skills/trailer-review/SKILL.md) | Compare intended reveals with the evidence in screen order during the full trailer or teaser review. |
 
-A project can override a skill by keeping its own copy at `.claude/skills/<name>/` or `.agents/skills/<name>/` inside the project's folder.
+**Follow one event through the edit.** A trailer script proposal includes an editable outline. A block such as `B1` records what the audience learns. When you [propose a split from a saved script](#turn-a-trailer-script-into-shots), the edit plan assigns labels such as `V1` and `V2` to proposed pictures. Shot purposes link back to these labels. Older and pasted scripts can work without an outline. If the outline and script disagree, the script takes precedence.
 
-The story skills were written from well-known books on screenwriting, editing and directing, in our own words, with the sources named in each skill.
+For example, the script says a woman locks a door and a child hears the click. One view might show the bolt sliding home. The next might show the child looking up as the click carries across the cut. Both labels could be present even if the split only shows the woman's hand resting on the handle. Check that the bolt actually moves and the child reacts.
+
+The split shows label references and the shortest and longest spans of five consecutive timed rows. Unknown lengths break a span. These observations help locate passages to inspect. They do not measure artistic quality. Enter edit lengths in seconds, including fractions. Set source take duration separately when generating. Installed workflows still control their own durations.
+
+### Shot plans and prompts
+
+The shot plan has two reviewers. The first considers staging, performance, voice and light. The second looks for continuity and design issues. When you choose **Write prompt**, the selected model determines which model guidance Director sends. You decide when to generate through your ComfyUI window.
+
+![Setup skill, the two shot plan reviewers, image and video prompting skills, and the extra guidance for neighbouring shots.](docs/images/skills-production.svg)
+
+| Skill | When Director uses it |
+|---|---|
+| [`director-onboarding`](skills/director-onboarding/SKILL.md) | Guide setup and check requirements before production. |
+| [`still-prompt-composition`](skills/still-prompt-composition/SKILL.md) | Choose what an image contains, where the camera stands and which instant to show. |
+| [`image-prompting`](skills/image-prompting/SKILL.md) | Describe references, edits and photographic detail for Nano Banana, Seedream 5.5 or Ideogram 4.6. |
+| [`video-prompting`](skills/video-prompting/SKILL.md) | Describe motion, timing and sound for LTX, MiniMax H3 or Seedance 2.6. |
+
+A Library portrait can use costume and lighting advice without a neighbouring shot. A first or last frame linked to a story shot also gets the context for the cut. For example, if a sleeve is rolled up at the end of one shot, check the same arm in the next frame.
+
+For a reusable garment, accessory or close-up, choose **Object** in the Library and describe the view and visible details. For a fitted outfit, use a **Character** variant. In the Library or Shot Assets, add your references and open **Reference roles for the prompt assistant**. Assign any partial references, then use **Write prompt**. Check the image numbers and the intended wearer before pressing **Generate**. Roles guide prompt writing only. Recheck the text whenever references change. The effect of extra detail images is unproven. See the [one-detail comparison](skills/costume-design/references/detail-test.md).
+
+### Independent checks
+
+The first reading and the full review answer different questions. A reader reports what can be understood **up to a selected shot**. The full reviewer can compare those observations with the intended story. [Deep check](#check-a-storyboard-before-generating-media), [image inspection](#inspect-an-image-or-a-pair) and [take comparison](#match-the-prompt) have separate inputs and limits.
+
+![What the independent readers, full reviewer, local image checks and take comparison assistant can see.](docs/images/skills-checks.svg)
+
+**Separate production facts from screen evidence.** In the door example, the action can identify the woman as the child's aunt. If that relationship is a later reveal, the screen description could say “A woman slides the bolt. A click sounds. The child looks up.” Include a sound bridge here if it appears only in the cut notes. Leaving this field blank gives the reader the action and framing, which can disclose the relationship.
+
+**Choose stops.** In a standard trailer or teaser review, an editor selects three stops around clues, reveals and returning details. Director adds the ending. Plans with four shots or fewer use every shot. A comma-separated list replaces the selection. For other formats, enter explicit stop numbers to opt in. Leaving the field empty in those formats keeps the single full-plan review.
+
+**Read independently.** Each standard stop starts a fresh assistant session with screen text and shot durations from the beginning through that stop. It has no project brief, outline, purpose, cut notes, selection reasons, previous feedback or later rows. The reader can flag possible hints in the text, but cannot undo seeing them. In **Deep check**, two readers work separately at each stop with durations and bracketed cues hidden.
+
+The usual full-plan review compares the recorded observations, expectations and evidence with the intended story. The full curve is retrospective. **Check readings only** runs a separate comparison without changing the curve, findings or required reviews. **Recheck the same shots** follows saved shot IDs through edits and compares the last two checks. A removed shot is left unmatched. Extending an automatically checked ending adds the new ending. If all the saved stops disappeared, start a new check. A review from before this feature needs a new check to establish those IDs.
+
+For automatically selected moments, the comparison editor receives the same diagnostic question each time, only after the independent responses are recorded. Check that the question still applies after a rewrite. Run a new selection if the story has moved on. A guess about the next event alone is insufficient evidence of an early reveal.
+
+Editing the plan hides stale comparisons. If you change the action or framing while keeping a separate screen description, update, clear or confirm it before reading again. Saving alone never calls the assistant. A standard readings-only check needs one request per stop and one comparison, plus one selection request for automatic stops on longer splits. Invalid selections and misquoted evidence are retried once. The same text can produce different readings. These checks do not screen footage or approve anything.
 
 ### Craft helpers
 
-Twelve more skills hold short decision cards on one film craft each. Director adds the cards that suit a request to the end of it, and the assistant uses a card only where the material raises its question. Helpers propose; they never approve a plan, an image or a take, and never decide a story fact.
+Director adds short decision cards to the requests shown below. The assistant uses a card only when the material raises its question. You decide story facts and approve plans, images and takes.
 
-| Helper | Its question | Sent with |
+![Default helper assignments across story, split, both shot plan reviews, image prompts and video prompts. The table below lists the same assignments.](docs/images/skills-helpers.svg)
+
+- `story` covers the idea challenge and script proposal. Logline proposals use no craft cards by default.
+- `split` covers the split proposal and challenge. The earlier edit plan uses the three trailer skills shown in the [story diagram](#story-and-editing).
+- `plan-main` and `plan-edge` are the first and second shot plan reviews.
+- `image` and `video` cover prompt writing. Location images skip `costume-design` by default.
+
+| Helper | What it examines | Default requests |
 |---|---|---|
-| `horror-direction` | What the viewer knows and fears, and the order of reveal; setup and payoff | Idea and split challenges, script and split proposals |
-| `suspense-direction` | How a wait is built and held inside a shot or a short run of shots | Idea and split challenges, plan review |
-| `visual-language` | What repeats and what changes in space, tone, colour and rhythm | Idea and split challenges, plan review |
-| `assistant-director` | Breakdown, shared dependencies, readiness and order of preparation | Split challenge and split proposal |
-| `blocking-and-camera` | Positions, camera place and path, who sees what and when; axis, height, shot size and coverage | Plan review, video prompts |
-| `directing-performance` | What a character wants, the cue and the change it causes | Plan review, video prompts |
-| `voice-direction` | How a line, an off-screen voice, breath or silence sounds | Plan review, video prompts |
-| `cinematic-lighting` | Where the light comes from, what it does to faces, what must match between angles | Plan review, video prompts, image prompts |
-| `production-design` | What makes a place or an object the same one in every shot | Plan review, image prompts |
-| `script-supervision` | Props, hands, wardrobe, injuries and voice carried from shot to shot | Plan review |
-| `effects-previsualization` | The stages of a visible change, physical contact, what must stay recognisable | Plan review |
-| `creature-design` | A creature or changed body as a construction that holds between frames | Plan review, image prompts |
+| [`horror-direction`](skills/horror-direction/SKILL.md) | What viewers know and fear, when clues appear and how they pay off | `story`, `split` |
+| [`suspense-direction`](skills/suspense-direction/SKILL.md) | How a wait is built and held inside a shot or a short run of shots | `story`, `split`, `plan-edge` |
+| [`visual-language`](skills/visual-language/SKILL.md) | What repeats and what changes in space, tone, colour and rhythm | `story`, `split`, `plan-edge`, `video` |
+| [`assistant-director`](skills/assistant-director/SKILL.md) | Breakdown, shared dependencies, readiness and order of preparation | `split` |
+| [`blocking-and-camera`](skills/blocking-and-camera/SKILL.md) | Camera placement and movement, sightlines, axis, height, shot size and coverage | `split`, `plan-main`, `video` |
+| [`directing-performance`](skills/directing-performance/SKILL.md) | What a character wants, the cue and the change it causes | `plan-main`, `video` |
+| [`voice-direction`](skills/voice-direction/SKILL.md) | How a line, an off-screen voice, breath or silence sounds | `plan-main`, `video` |
+| [`cinematic-lighting`](skills/cinematic-lighting/SKILL.md) | Where the light comes from, what it does to faces, what must match between angles | `plan-main`, `image`, `video` |
+| [`production-design`](skills/production-design/SKILL.md) | What makes a place or an object the same one in every shot | `plan-edge`, `image` |
+| [`costume-design`](skills/costume-design/SKILL.md) | Garment construction, fabric, wear and accessory continuity | `plan-edge`, `image` |
+| [`script-supervision`](skills/script-supervision/SKILL.md) | Props, hands, wardrobe, injuries and voice carried from shot to shot | `plan-edge` |
+| [`effects-previsualization`](skills/effects-previsualization/SKILL.md) | The stages of a visible change, physical contact, what must stay recognisable | `plan-edge` |
+| [`creature-design`](skills/creature-design/SKILL.md) | A creature or changed body as a construction that holds between frames | `plan-edge`, `image` |
 
-The two reviewers of a shot plan read different helpers: the first reads blocking, performance, voice and light; the second reads continuity, design, effects, creatures, suspense and visual language. A project can change the lists in its settings under `craft_helpers`, for example `{"story": [], "image": ["cinematic-lighting"]}`; an empty list switches the helpers off for that request. The request names are `story`, `split`, `plan-main`, `plan-edge`, `video` and `image`.
+**Project settings.** A list under `craft_helpers` replaces the defaults for that request. For example, `{"story": [], "image": ["cinematic-lighting"]}` turns off story cards and sends only lighting cards for image prompts. Other requests keep their defaults. An explicit image list also applies to locations.
 
-The cards were written from books on directing, cinematography, design and production, in our own words; each helper names its sources and says what they do not cover. `blocking-and-camera` and `creature-design` are preliminary: one of their sources could not be read in full.
+A project can supply its own story, prompt or helper instructions under `.claude/skills/<name>/` or `.agents/skills/<name>/` in the project folder. See the [trailer stages](server/trailer.py), [story requests](server/story.py), [helper assignments](server/helpers.py) and [model guidance](server/prompting.py) for how Director builds requests.
+
+The cards were written from books on directing, cinematography, design and production, in our own words. Each helper names its sources and says what they do not cover. `blocking-and-camera` and `creature-design` are preliminary because one of their sources could not be read in full.
 
 ## Dark material
 
@@ -176,6 +258,7 @@ Each file in `tests/` runs on its own, without ComfyUI or an assistant. `tests/t
 | `bridge/` | The ComfyUI extension |
 | `workflows/` | Nine setup workflows and three optional partner workflows |
 | `skills/` | The assistant's skills |
+| `docs/` | Production guides, review plans and the [skill diagrams](docs/images/) |
 | `tools/` | The take review tool |
 | `defaults/` | The shot-planning question list |
 | `tests/` | Tests |

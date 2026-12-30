@@ -368,8 +368,15 @@ function inputThumb(take, input) {
 /* A local model in ComfyUI describes each take in words and the assistant compares that text with the prompt; when
    the wording caused a mismatch it is changed and a new take is made. The server keeps the rounds; this draws them. */
 const loops = {};
+const factDrafts = new Map();
 async function refreshLoop(key) {
-  try { loops[key] = await api(`/api/sequence/${key}/loop`); } catch { return; }
+  const prior = loops[key];
+  try {
+    const updated = await api(`/api/sequence/${key}/loop`);
+    // Keep unsent text, focus and outstanding suggestions when polling an idle loop.
+    if (loops[key] !== prior || JSON.stringify(prior) === JSON.stringify(updated)) return;
+    loops[key] = updated;
+  } catch { return; }
   paintLoop(key);
 }
 async function loopAction(key, body) {
@@ -408,12 +415,55 @@ function paintLoop(key) {
     go.onclick = () => { localStorage.setItem("loop.new_takes", rounds.value);
       loopAction(key, { action: "start", provider: $("#assistant").value, new_takes: Number(rounds.value), first: first.value, allow: allow.value() }); };
     controls.append(rounds, first, go, allow.box);
+    const facts = el("details", "loop-text");
+    facts.dataset.round = "facts";
+    facts.open = open.has("facts");
+    const lines = el("textarea", "");
+    lines.placeholder = "Enter one required fact per line, for example the hand pulls the chain before the lamp lights.";
+    lines.rows = 4;
+    lines.value = factDrafts.get(key) ?? Object.values(state?.contract?.requirements || {}).map(v => v.source).join("\n");
+    lines.oninput = () => factDrafts.set(key, lines.value);
+    const suggest = el("button", "btn btn-sm", "Suggest facts from the plan");
+    const options = el("div", "");
+    suggest.disabled = !$("#assistant").value;
+    suggest.onclick = async () => {
+      suggest.disabled = true;
+      options.replaceChildren(el("p", "hint", "Comparing the saved plan and prompt…"));
+      try {
+        const answer = await api(`/api/sequence/${key}/requirements`, {provider: $("#assistant").value});
+        options.replaceChildren();
+        if (!answer.items.length) options.append(el("p", "hint", "No suggestions with traceable sources."));
+        for (const entry of answer.items) {
+          const add = el("button", "btn btn-sm", "Add to checklist");
+          add.onclick = () => {
+            lines.value = [lines.value.trim(), entry.fact].filter(Boolean).join("\n");
+            lines.oninput();
+            add.disabled = true;
+          };
+          const kind = {explicit: "Plan", optional: "Optional idea", unresolved: "Open question"};
+          const status = {supported: "In the prompt", conflict: "Prompt conflict", unverified: "No prompt evidence"};
+          options.append(el("p", "", entry.fact), el("p", "hint", `${kind[entry.kind]} · “${entry.quote}”`),
+            el("p", "hint", `${status[entry.coverage]} · ${entry.prompt_quote}`), add);
+        }
+      } catch (error) { options.replaceChildren(el("p", "blocked", error.message)); }
+      finally { suggest.disabled = false; }
+    };
+    const check = el("button", "btn btn-sm", "Check existing take only");
+    check.disabled = !$("#assistant").value;
+    check.onclick = () => {
+      const required = lines.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+      if (!required.length) { toast("Enter a required fact first.", "err"); return; }
+      loopAction(key, {action: "start", provider: $("#assistant").value, required, new_takes: 0, first: "shot_again", allow: allow.value()});
+    };
+    facts.append(el("summary", "", "Check required facts"), el("p", "hint",
+      "Check the latest existing take against the current prompt and these facts. Allowances still apply to prompt beats. Each listed fact needs its own evidence. Director may request one more local description. No new take is generated."), suggest, options, lines, check);
+    controls.append(facts);
   }
   const parts = [head, note, controls];
   if (state && !running) {
     const end = el("div", `loop-end loop-${state.status}`);
     end.append(el("strong", "", { matched: "A take passed", limit: "No take passed", not_prompt: "An input image is at fault",
-      stopped: "Stopped", error: "Stopped by an error" }[state.status] || state.status));
+      stopped: "Stopped", inspect: "Needs inspection", error: "Stopped by an error" }[state.status] || state.status));
     if (view.passed) {
       const passed = el("button", "btn btn-sm btn-gen", view.passed.name);
       passed.title = "The take that passed the check. Open it and look: passing is not an approval.";
@@ -447,6 +497,21 @@ function paintLoop(key) {
     item.append(line);
     if (round.because) item.append(el("p", "loop-changed", `Prompt changed for this round: ${round.because}`));
     if (round.match?.summary) item.append(el("p", "", round.match.summary));
+    if (round.match && !round.match.quality) item.append(el("p", "hint", "Prompt coverage only. No required facts were checked."));
+    if (round.match?.quality) {
+      const report = round.match.quality;
+      if (round.fact_recheck) item.append(el("p", "hint", "A second local description was requested."));
+      for (const [id, status] of Object.entries(report.checks)) {
+        item.append(el("strong", "", state.contract.requirements[id].source));
+        if (report.prompt.unverified.includes(id)) item.append(el("p", "hint", "No supporting prompt quotation."));
+        if (report.prompt.conflict.includes(id)) item.append(el("p", "hint", "The prompt conflicts with this fact."));
+        const words = {unknown: "Unknown", supported: "Observed", contradicted: "Contradicted", waived: "Waived", not_applicable: "Not applicable"};
+        item.append(el("p", "", words[status]));
+        for (const citation of report.citations.filter(c => c.requirement === id)) {
+          item.append(el("p", "hint", `“${citation.quote}”`));
+        }
+      }
+    }
     if (beats.length) {
       const list = el("ul", "loop-beats");
       for (const beat of beats) {

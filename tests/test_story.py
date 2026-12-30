@@ -24,6 +24,270 @@ ROUND = {"verdict": "It works if the opponent is clearer.", "strengths": ["A cle
 
 
 class StoryTests(unittest.TestCase):
+    def test_selection_rejects_bad_stops_and_short_plans_need_no_editor(self):
+        fr = story.first_read
+        rows = [dict(action="Rain") for i in range(5)]
+        calls = []
+        def invalid(stage, prompt, schema):
+            calls.append(stage)
+            return dict(data=dict(points=[dict(stop=n, reason="why", kind="after") for n in [True, 3, 5]]))
+        self.assertEqual([x["stop"] for x in fr.select_stops(rows[:4], invalid)], [1, 2, 3, 4])
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            fr.select_stops(rows, invalid)
+        self.assertEqual(calls, ["select_stops", "select_stops"])
+
+    def test_select_independent_stops_and_recheck_after_structural_edits(self):
+        board = self.story
+        board.save(dict(idea="PRIVATE", format="Trailer", mode="own", shots=[
+            dict(title=str(n), purpose="SECRET", action="Hidden", viewer_text=f"Visible {n}")
+            for n in range(1, 8)]))
+        selections = []
+        def run(kind, prompt, schema):
+            self.assertNotIn("OLD_REPAIR", prompt)
+            self.assertEqual("SELECT_REASON" in prompt, kind == "compare_readings")
+            if kind == "select_stops":
+                selections.append(1)
+                stops = [4, 4, 7] if len(selections) == 1 else [6, 1, 3]
+                data = dict(points=[dict(stop=n, reason="SELECT_REASON", kind="before") for n in stops])
+            elif kind == "first_read":
+                for marker in ("PRIVATE", "SECRET", "Hidden"):
+                    self.assertNotIn(marker, prompt)
+                data = dict(observed="bell", inference="visitor", expects="door", unresolved="who",
+                            contamination="", evidence=[])
+            else:
+                self.assertEqual(kind, "compare_readings")
+                data = dict(comparisons=[dict(stop=r["stop"], shot=1, status="ambiguous", intended="cue",
+                                              difference="ambiguous", suggestion="OLD_REPAIR")
+                                         for r in json.loads(prompt.splitlines()[-1])])
+            return dict(data=data, provider="Codex")
+        initial = board.save_readings(*board.run_readings(run))
+        self.assertEqual(len(selections), 2)
+        first = initial["gate"]["review"]["independent"]
+        self.assertEqual([x["stop"] for x in first["checks"]], [1, 3, 6, 7])
+        rows = initial["shots"]
+        new = [rows[0], rows[2], *rows[3:5], rows[6], dict(action="New ending")]
+        new[1]["purpose"] = "New purpose"
+        edited = board.save({"shots": new})
+        self.assertTrue(edited["gate"]["review"]["independent"]["changed"])
+        saved = board.save_readings(*board.run_readings(run, repeat=True))
+        self.assertFalse(saved["gate"]["review"]["challenged"])
+        repeat = saved["gate"]["review"]["independent"]
+        self.assertEqual(repeat["removed"], [6])
+        self.assertEqual([x["stop"] for x in repeat["checks"]], [1, 2, 5, 6])
+        self.assertFalse(repeat["checks"][0]["screen_changed"])
+        self.assertTrue(repeat["checks"][1]["goal_changed"])
+        self.assertEqual(repeat["checks"][1]["before"]["stop"], 3)
+        self.assertNotIn("before", repeat["checks"][-1])
+        self.assertEqual(len(selections), 2)
+        with self.assertRaises(ValueError):
+            board.run_readings(run, [1], repeat=True)
+        pending = board.run_readings(run, repeat=True)
+        board.save(dict(shots=[dict(action="Something else")]))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            board.save_readings(*pending)
+        with self.assertRaisesRegex(ValueError, "removed"):
+            board.run_readings(run, repeat=True)
+
+    def test_stale_screen_text_is_not_read_as_an_edit(self):
+        b = self.story
+        r = b.save(dict(shots=[dict(action="Secret", viewer_text="Footsteps")]))["shots"][0]
+        r["framing"] = "Tight"
+        self.assertTrue(b.save(dict(shots=[r]))["shots"][0]["viewer_stale"])
+        with self.assertRaisesRegex(ValueError, "screen description"):
+            b.run_readings(lambda *args: self.fail())
+        self.assertNotIn("viewer_stale", b.save(dict(shots=[dict(r, keep_screen=True)]))["shots"][0])
+        r.update(action="Silence", viewer_text="Silence")
+        self.assertNotIn("viewer_stale", b.save(dict(shots=[r]))["shots"][0])
+
+    def test_independent_inputs_stop_at_the_cut_and_hide_private_fields(self):
+        fr = story.first_read
+        self.assertEqual(fr.checkpoints(1), [1])
+        self.assertEqual(fr.checkpoints(7), [2, 4, 6, 7])
+        self.assertEqual(fr.checkpoints(8, [7, 1]), [1, 7])
+        for bad in ([], [0], [1, 1], [True], [9], ["1"], "2"):
+            with self.assertRaises(ValueError):
+                fr.checkpoints(8, bad)
+        shots = [dict(title="SECRET", action="Hands reach for a lock.", framing="Wide", purpose="SECRET",
+                      seconds=2, join="SECRET", id="SECRET", camera_note="SECRET", join_check={"note": "SECRET"}),
+                 dict(action="SECRET", framing="SECRET", viewer_text="A bell rings."),
+                 dict(action="FUTURE")]
+        screen = fr.screen_rows(shots, 2)
+        request = fr.reader_request(screen)
+        self.assertNotIn("SECRET", request)
+        self.assertNotIn("FUTURE", request)
+        self.assertIn("A bell rings.", request)
+        self.assertIn("Wide", request)
+        answer = dict(observed="bell", inference="visitor", expects="door", unresolved="who",
+                      contamination="", evidence=[dict(shot=2, quote="bell rings")])
+        for evidence in ([dict(shot=3, quote="FUTURE")], [dict(shot=1, quote="bell rings")],
+                         [dict(shot=2, quote="")], [None]):
+            with self.assertRaises(ValueError):
+                fr.validate_read(screen, dict(answer, evidence=evidence))
+        attempts = []
+        def fake(stop, text, schema):
+            attempts.append(text)
+            return answer if len(attempts) == 2 else dict(answer, evidence=None)
+        reading = fr.read(shots, [2], fake)[0]
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(reading["evidence"], answer["evidence"])
+        self.assertNotIn("FUTURE", attempts[1])
+        pair = dict(stop=2, shot=1, status="supported", intended="bell", difference="heard", suggestion="")
+        for pairs in ([], [pair, pair], [dict(pair, shot=3)], [dict(pair, stop=3)], [dict(pair, status="ok")]):
+            with self.assertRaises(ValueError):
+                fr.compare(shots, [reading], {"comparisons": pairs})
+
+    def test_trailer_edit_pass_links_continuous_views_and_detects_changes(self):
+        self.install_skills()
+        self.story.save(dict(idea="A case closes.", format="Trailer", script="The case is open.\n\nIt clicks shut."))
+        calls = []
+        def fake(stage, text, schema):
+            calls.append(stage)
+            if stage == "edit_plan":
+                self.assertIn("It clicks shut.", text)
+                self.assertNotIn("adjacent pairs", text)
+                return dict(data=dict(spans=[dict(through=1, views=["Open case"]),
+                                            dict(through=2, views=["Lid falls", "Catch engages"])]))
+            self.assertIn("Catch engages", text)
+            return dict(data=dict(shots=[dict(purpose="B1 V1 V2", action="Lid falls"),
+                                         dict(purpose="V4", action="Silence")]))
+        proposal = self.story.run_proposal("split", "", fake)["data"]
+        self.assertEqual(calls, ["edit_plan", "split"])
+        view = self.story.save(proposal)
+        links = view["cut_links"]
+        self.assertEqual(links["missing"], ["V3"])
+        self.assertEqual(links["unknown"], [2])
+        self.assertEqual(links["merged"], [1])
+        self.assertEqual(links["rows"][2]["first"], 2)
+        self.assertIn("Catch engages", self.story.challenge_request("split"))
+        self.assertTrue(self.story.save({"script": "Changed."})["cut_links"]["stale"])
+        with self.assertRaisesRegex(ValueError, "script or outline"):
+            self.story.save(proposal)
+
+    def test_appending_another_proposal_never_reuses_old_view_labels(self):
+        saved = self.story.save(dict(idea="A case.", format="Trailer", script="Open.",
+                                     shots=[dict(title="Previous shot", purpose="V1")]))
+        plan = story.trailer.validate_plan(saved, {"spans": [dict(through=1, views=["New view"])]})
+        view = self.story.save(dict(cut_plan=plan, shots=[*saved["shots"], dict(title="New shot", purpose="V1")]))
+        self.assertEqual(view["cut_links"]["rows"][0]["shots"], [2])
+        self.assertEqual(view["cut_links"]["unmarked"], [1])
+        moved = self.story.save(dict(shots=list(reversed(view["shots"]))))
+        self.assertEqual(moved["cut_links"]["rows"][0]["shots"], [1])
+
+    def test_edit_plan_covers_script_without_silent_tail_loss(self):
+        src = dict(script="One\nTwo")
+        for spans in ([], [dict(through=True, views=["View"])], [dict(through=1, views=["View"])],
+                      [dict(through=2, views=[""] )], [dict(through=2, views=["View"] * 201)]):
+            with self.assertRaises(ValueError):
+                story.trailer.validate_plan(src, dict(spans=spans))
+
+    def test_only_trailer_proposals_request_neutral_screen_text(self):
+        self.install_skills()
+        for fmt in ("Trailer", "Teaser", "Short film"):
+            self.story.save({"format": fmt, "mode": "own", "idea": "There is a knock."})
+            request, schema = self.story.proposal("split", "")
+            fields = schema["properties"]["shots"]["items"]
+            self.assertEqual("viewer_text" in fields["required"], fmt != "Short film")
+            self.assertEqual("viewer_text" in request, fmt != "Short film")
+            self.assertEqual(set(fields["properties"]), set(fields["required"]))
+        self.assertNotIn("viewer_text", story.PROPOSAL_SCHEMAS["split"]["properties"]["shots"]["items"]["required"])
+
+    def test_edit_during_first_read_prevents_comparison_and_keeps_old_review(self):
+        self.install_skills()
+        board = self.story
+        board.save(dict(idea="Secret", format="Trailer", mode="own", shots=[dict(title="A", action="A bell rings.")]))
+        for stage in ("idea", "split", "review"):
+            board.add_round(stage, {"findings": []}, "Codex")
+        def edit(kind, prompt, schema):
+            self.assertEqual(kind, "first_read")
+            board.save({"script": "Edited"})
+            return {"data": dict(observed="bell", inference="visitor", expects="door", unresolved="who",
+                                 contamination="", evidence=[])}
+        with self.assertRaisesRegex(ValueError, "changed"):
+            board.run_challenge("review", edit)
+        self.assertEqual(board.load()["gate"]["review"]["rounds"], 1)
+
+    def test_standard_review_remains_a_single_call(self):
+        self.install_skills()
+        board = self.story
+        board.save(dict(idea="A door", format="Short film", mode="own", shots=[dict(title="Door")]))
+        for stage in ("idea", "split"):
+            board.add_round(stage, {"findings": []}, "Codex")
+        calls = []
+        def run(kind, prompt, schema):
+            calls.append(kind)
+            self.assertIs(schema, story.REVIEW_SCHEMA)
+            return {"provider": "Codex", "data": {"findings": []}}
+        data, provider, revision = board.run_challenge("review", run)
+        self.assertEqual(calls, ["review"])
+        self.assertNotIn("readings", board.add_round("review", data, provider, revision)["gate"]["review"])
+        def extra(kind, prompt, schema):
+            self.assertEqual(kind, "first_read")
+            self.assertNotIn("A door", prompt)
+            raise RuntimeError("Independent reading requested")
+        with self.assertRaisesRegex(RuntimeError, "Independent reading requested"):
+            board.run_challenge("review", extra, [1])
+
+    def test_long_split_never_silently_loses_the_ending(self):
+        self.story.save({"format": "Trailer", "shots": [{"title": "Original"}]})
+        with self.assertRaisesRegex(ValueError, "exceed 200"):
+            self.story.save({"shots": [{"title": str(i)} for i in range(201)]})
+        self.assertEqual(self.story.load()["shots"][0]["title"], "Original")
+
+    def test_trailer_labels_measure_references_without_assuming_story_coverage(self):
+        self.install_skills()
+        data = self.story.save({"format": "Trailer", "trailer_outline": "B1 Arrival\nB2 Return",
+                                "shots": [{"purpose": "B1 The key fits."}, {"purpose": "Hold."},
+                                          {"purpose": "B1 Echo B1 and B10"}]})
+        self.assertEqual(data["trailer_links"], {"rows": {"B1": [1, 3], "B2": []},
+                                                  "unknown": ["B10"], "unmarked": [2]})
+        self.assertEqual(self.story.save({"trailer_outline": ""})["trailer_links"], {})
+
+    def test_trailer_skills_follow_the_task_and_only_the_explicit_format(self):
+        self.install_skills()
+        self.story.save({"idea": "A trailer is parked.", "format": "Short film", "shots": [{"title": "Door"}]})
+        plain = self.story.proposal_request("split", "")
+        self.assertIn("roughly 2 to 8", plain)
+        self.assertNotIn("trailer-montage/SKILL.md", plain)
+        for fmt in ("Trailer", "Teaser"):
+            view = self.story.save({"format": fmt})
+            for stage in ("idea", "split"):
+                self.story.add_round(stage, {**ROUND, "findings": []}, "Codex")
+            self.assertIn("trailer-review/SKILL.md", view["skill"])
+            for kind, expected in story.trailer.STAGES.items():
+                request = (self.story.challenge_request(kind) if kind in ("idea", "review")
+                           else self.story.proposal_request(kind, ""))
+                for skill in story.trailer.SKILLS:
+                    self.assertEqual(skill + "/SKILL.md" in request, skill in expected, (fmt, kind, skill))
+            self.assertNotIn("roughly 2 to 8", self.story.proposal_request("split", ""))
+            self.assertIn("trailer-shot-design/SKILL.md", self.story.challenge_request("split"))
+            self.assertIn("stitching-shots/SKILL.md", self.story.challenge_request("split"))
+        path = self.root / "film/.agents/skills/trailer-montage/SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("Custom montage.", encoding="utf-8")
+        self.assertIn("Custom montage.", self.story.proposal_request("script", ""))
+
+    def test_trailer_edit_lengths_and_outline_survive_manual_split(self):
+        self.install_skills()
+        view = self.story.save({"idea": "The lock turns.", "format": "Trailer", "mode": "own",
+                                "script": "A key turns. A clock starts.",
+                                "shots": [{"title": str(i), "seconds": s} for i, s in enumerate(
+                                    [.25, .5, 1, 1, 2, None, .1, 1, 2, 3, 5, "inf"])]})
+        self.assertEqual(view["trailer_timing"], {"missing": [6, 12],
+                         "shortest": {"first": 1, "last": 5, "seconds": 4.75},
+                         "longest": {"first": 7, "last": 11, "seconds": 11.1}})
+        self.assertEqual(story.trailer.timing([{"seconds": 0}]), {"missing": [1]})
+        for stage in ("idea", "split", "review"):
+            self.story.add_round(stage, {**ROUND, "findings": []}, "Codex")
+        view = self.story.save({"trailer_outline": "B1 The clock is silent"})
+        self.assertTrue(view["gate"]["split"]["changed"])
+        self.assertTrue(view["gate"]["review"]["changed"])
+        for text in (self.story.render(view), self.story.challenge_request("review"),
+                     self.story.proposal_request("split", "")):
+            self.assertIn("B1 The clock is silent", text)
+        self.story.save({"format": "Music video"})
+        self.assertIsNone(self.story.load()["trailer_timing"])
+        self.assertNotIn("B1 The clock is silent", self.story.proposal_request("split", ""))
+
     def test_directors_camera_notes_follow_the_shot(self):
         self.install_skills()
         data = self.story.save({"idea": "She watches.", "script": "A first look.", "mode": "own",

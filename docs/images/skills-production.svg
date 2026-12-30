@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="836" viewBox="0 0 900 836" role="img" aria-labelledby="title desc">
+<title id="title">From setup to a generation prompt</title>
+<desc id="desc">Two reviewers cover different parts of a shot plan. Image and video prompts use different model guidance and craft cards. The director chooses whether to generate.</desc>
+<style>
+  svg { --background:#f8fafc; --foreground:#182b3d; --ink:#495e72; --rule:#cfdae3; --soft:#e6edf3; --one:#155eb2; --two:#a34113; --three:#007262; }
+  @media (prefers-color-scheme:dark) {
+    svg { --background:#121c27; --foreground:#f2f6fb; --ink:#b6c6d6; --rule:#354654; --soft:#243645; --one:#84bafa; --two:#ffb27b; --three:#58debd; }
+  }
+  text { font:17px Arial,sans-serif; fill:var(--ink); }
+  .title { font-size:29px; font-weight:bold; fill:var(--foreground); }
+  .head { font-size:20px; font-weight:bold; fill:var(--foreground); }
+  .label { font-size:15px; font-weight:bold; letter-spacing:1.6px; }
+  .id,.main,.trailer,.helper { font:17px Consolas,'Liberation Mono',monospace; fill:var(--foreground); }
+  .main { fill:var(--one); } .trailer { fill:var(--two); } .helper { fill:var(--three); }
+</style>
+<rect width="900" height="836" rx="16" fill="var(--background)"/>
+<text x="30" y="36" class="label" >DIRECTOR   /   02</text>
+<text x="30" y="76" class="title" >From setup to a generation prompt</text>
+<path d="M30 99h840" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 145) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M8 16h74v36H8z M18 25h42 M18 40h28" fill="var(--background)"/><circle cx="69" cy="33" r="8" fill="var(--one)" stroke="none"/></g>
+<text x="125" y="138.5" class="head" >Guided setup</text>
+<text x="125" y="163.5" class="body" >Check the installation.</text>
+<text x="440" y="151" class="main" >director-onboarding</text>
+</g>
+<path d="M113 190h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 244) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><rect x="5" y="14" width="57" height="39" rx="4" fill="var(--background)"/><path d="M62 27l23-11v35L62 40z" fill="var(--one)"/><circle cx="23" cy="33" r="8" fill="var(--two)" stroke="none"/><path d="M41 25h11M41 32h11"/></g>
+<text x="125" y="225" class="head" >Shot plan · main review</text>
+<text x="125" y="250" class="body" >Camera, performance,</text>
+<text x="125" y="275" class="body" >voice and light.</text>
+<text x="440" y="237.5" class="helper" >blocking-and-camera  directing-performance</text>
+<text x="440" y="262.5" class="helper" >voice-direction  cinematic-lighting</text>
+</g>
+<path d="M113 298h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 369) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M7 29h77v26H7z" fill="var(--soft)"/><path d="M10 19h77v26H10z" fill="var(--background)"/><path d="M13 9h77v26H13z" fill="var(--background)"/><path d="M21 18h25M21 25h38"/><rect x="69" y="16" width="12" height="12" fill="var(--three)" stroke="none"/></g>
+<text x="125" y="350" class="head" >Shot plan · second review</text>
+<text x="125" y="375" class="body" >Continuity, design, effects</text>
+<text x="125" y="400" class="body" >and preparation risks.</text>
+<text x="440" y="337.5" class="helper" >script-supervision  production-design</text>
+<text x="440" y="362.5" class="helper" >effects-previsualization  creature-design</text>
+<text x="440" y="387.5" class="helper" >suspense-direction  visual-language</text>
+<text x="440" y="412.5" class="helper" >costume-design</text>
+</g>
+<path d="M113 440h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 512) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><path d="M7 6h80v49H7z" fill="var(--background)"/><path d="M13 12h68v36H13z" fill="var(--soft)"/><circle cx="32" cy="23" r="6" fill="var(--two)" stroke="none"/><path d="M13 48l18-13 9 6 21-20 20 27z" fill="var(--one)"/></g>
+<text x="125" y="480.5" class="head" >Image prompt</text>
+<text x="125" y="505.5" class="body" >Library assets or shot frames.</text>
+<text x="125" y="530.5" class="body" >Omit costume cards for an</text>
+<text x="125" y="555.5" class="body" >empty location by default.</text>
+<text x="440" y="493" class="main" >still-prompt-composition  image-prompting</text>
+<text x="440" y="518" class="helper" >cinematic-lighting  production-design</text>
+<text x="440" y="543" class="helper" >creature-design  costume-design</text>
+</g>
+<path d="M113 584h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 651) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><rect x="2" y="7" width="90" height="49" rx="2" fill="var(--background)"/><path d="M2 14h90M2 49h90" stroke-dasharray="3 4" stroke-width="2"/><path d="M8 20h35v23H8z M49 20h36v23H49z" fill="var(--soft)"/><circle cx="23" cy="31" r="4" fill="var(--two)"/><path d="M13 43q10-15 20 0 M54 43l9-12 6 6 8-10 8 16" fill="var(--one)"/></g>
+<text x="125" y="632" class="head" >Video prompt</text>
+<text x="125" y="657" class="body" >Plan the motion, sound and</text>
+<text x="125" y="682" class="body" >timing for the chosen model.</text>
+<text x="440" y="619.5" class="main" >video-prompting</text>
+<text x="440" y="644.5" class="helper" >directing-performance  voice-direction</text>
+<text x="440" y="669.5" class="helper" >blocking-and-camera  cinematic-lighting</text>
+<text x="440" y="694.5" class="helper" >visual-language</text>
+</g>
+<path d="M113 718h757" stroke="var(--rule)"/>
+<g>
+<g transform="translate(66 773) matrix(.85 .20 -.41 .64 -26 -30)" fill="none" stroke="var(--ink)" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="12" width="87" height="41" rx="3" fill="var(--background)"/><path d="M9 19h26v12H9z M38 19h10v12H38z M51 19h32v12H51z" fill="var(--soft)"/><path d="M9 37h54v8H9z M66 37h17v8H66z" fill="var(--two)" stroke="none"/><path d="M49 8v48" stroke="var(--foreground)" stroke-width="1.6"/></g>
+<text x="125" y="754" class="head" >Neighbouring shots</text>
+<text x="125" y="779" class="body" >For shot frames and video</text>
+<text x="125" y="804" class="body" >with join context.</text>
+<text x="440" y="754" class="main" >stitching-shots</text>
+<text x="440" y="779" class="body" >Carry the previous shot into this one</text>
+<text x="440" y="804" class="body" >and prepare the next cut.</text>
+</g>
+</svg>

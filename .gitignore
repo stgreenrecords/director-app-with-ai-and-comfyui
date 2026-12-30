@@ -5,6 +5,8 @@ __pycache__/
 data/
 config.json
 tools/models/
+# Private trailer research and extracted frames
+/trailer-lab/
 # Local settings of coding agents
 .claude/
 .agents/

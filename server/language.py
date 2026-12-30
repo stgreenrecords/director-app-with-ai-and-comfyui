@@ -37,12 +37,15 @@ LANGUAGES = [
 NAMES = {code: name for code, name, _ in LANGUAGES}
 RIGHT_TO_LEFT = {"ar", "ur"}
 
-WEB_FILES = ("takes.html", "takes.js", "generate.js", "assist.js", "plan.js", "studio.js", "setup.js", "story.js", "i18n.js",
+WEB_FILES = ("takes.html", "takes.js", "generate.js", "assist.js", "plan.js", "studio.js", "setup.js", "story.js", "i18n.js", "inspection.js",
              "onboarding.html", "onboarding.js", "drafts.js")
 SERVER_FILES = ("main.py", "story.py", "pipeline.py", "plans.py", "assets.py", "takes.py", "director.py", "projects.py",
-                "assistant.py", "native_bridge.py", "images.py", "compose.py", "language.py", "onboarding.py", "drafts.py")
+                "assistant.py", "native_bridge.py", "images.py", "compose.py", "language.py", "onboarding.py", "drafts.py",
+                "first_read.py", "deep_read.py", "quality.py", "loop.py", "image_evidence.py", "frame_pair.py")
 # Functions whose texts are requests to the assistant or files on disk, never shown in the page.
-NOT_SHOWN = {"challenge_request", "review_request", "proposal_request", "stitch_context", "_rules", "material", "render",
+NOT_SHOWN = {"challenge_request", "review_request", "reader_request", "compare_request", "proposal_request",
+             "stitch_context", "_rules", "material", "render", "select_stops", "focused", "_questions",
+             "boundaries", "segment", "extend", "suggestion_request", "comparison",
              "write_request", "prompt_request", "fit_request", "review_request", "verify_request", "_skill_block",
              "stitching_skill", "translation_request", "model_request", "build_prompt", "recipe", "_recipes", "needs"}
 SCHEMA_WORDS = {"object", "string", "array", "integer", "number", "boolean", "properties", "required", "items", "type",
@@ -372,7 +375,7 @@ def batches(items: list[tuple[str, str]], max_chars: int, max_items: int) -> lis
 
 
 # ---------------------------------------------------------------------------------------------- a project's content
-STORY_ROW = ("title", "action", "purpose", "framing", "join", "camera_section", "camera_note")
+STORY_ROW = ("title", "action", "purpose", "framing", "join", "camera_section", "camera_note", "viewer_text")
 STORY_FINDING = ("area", "issue", "principle", "source", "suggestion", "note")
 
 
@@ -421,15 +424,29 @@ class Content:
         story = self._load(path)
         if not isinstance(story, dict):
             return
-        self._each(story, ("idea", "logline", "length", "genre", "script", "script_instruction", "split_instruction"))
+        self._each(story, ("idea", "logline", "length", "genre", "script", "trailer_outline",
+                           "script_instruction", "split_instruction"))
         for row in story.get("shots") or []:
             self._each(row, STORY_ROW)
         for finding in story.get("findings") or []:
             self._each(finding, STORY_FINDING)
         for answer in story.get("answers") or []:
             self._each(answer, ("q", "a"))
+        for reading in story.get("reading_history") or []:
+            for note in reading.get("notes", []):
+                self._each(note, ("issue", "replacement"))
+            for check in reading["checks"]:
+                for other in check.get("readers", []):
+                    self._each(other, ("observed", "inference", "expects", "unresolved", "contamination",
+                                       "intended", "difference", "suggestion"))
+                self._each(check, ("reason", "observed", "inference", "expects", "unresolved", "contamination",
+                                   "intended", "difference", "suggestion"))
         for done in story.get("rounds") or []:
             self._slot(done, "verdict")
+            for check in done.get("readings") or []:
+                # Preserve exact evidence quotations from the reviewed snapshot.
+                self._each(check, ("observed", "inference", "expects", "unresolved", "contamination",
+                                   "intended", "difference", "suggestion"))
             for key in ("strengths", "questions"):
                 for index in range(len(done.get(key) or [])):
                     self._slot(done[key], index)
